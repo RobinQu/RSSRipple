@@ -3563,6 +3563,33 @@ def test_reset_metadata_agent_clears_singleton():
     assert ma_module._agent_instance is None
 
 
+def test_get_agent_rebuilds_when_llm_config_changes(monkeypatch):
+    """Worker processes only refresh runtime_config per job; get_agent must
+    notice the drift and rebuild the cached ChatOpenAI client (old base URL /
+    model / key otherwise keep hitting the previous endpoint)."""
+    from app.services import runtime_config as rc
+
+    ma_module._agent_instance = None
+    try:
+        monkeypatch.setitem(rc._overrides, "llm_base_url", "https://api.deepseek.com")
+        monkeypatch.setitem(rc._overrides, "llm_model", "deepseek-chat")
+        first = ma_module.get_agent()
+        # Same config -> reuse the singleton (no per-call churn).
+        assert ma_module.get_agent() is first
+
+        monkeypatch.setitem(rc._overrides, "llm_model", "deepseek-reasoner")
+        second = ma_module.get_agent()
+        assert second is not first
+        assert second._llm_config_signature == ma_module._llm_config_signature()
+
+        # A key change alone also rebuilds (rotated credentials).
+        monkeypatch.setitem(rc._overrides, "llm_api_key", "sk-new")
+        third = ma_module.get_agent()
+        assert third is not second
+    finally:
+        ma_module.reset_metadata_agent()
+
+
 def _black_spines_fallback() -> dict:
     return {
         "found": True,

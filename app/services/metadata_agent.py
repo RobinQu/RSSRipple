@@ -466,6 +466,23 @@ async def _attach_tmdb_episode_list(finalize_dict: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _llm_config_signature() -> tuple[str, str, str, float, bool]:
+    """The runtime LLM settings baked into a constructed agent's client.
+
+    ``ChatOpenAI`` (base URL / key / model / temperature) and the per-source
+    graph caches are fixed at construction, so a config change must rebuild the
+    singleton. The signature is process-local but computed from
+    ``runtime_config``, which every worker job refreshes from the DB first.
+    """
+    return (
+        runtime_config.llm_model,
+        runtime_config.llm_base_url,
+        runtime_config.llm_api_key,
+        runtime_config.llm_temperature,
+        runtime_config.llm_enable_thinking,
+    )
+
+
 class UnifiedMetadataAgent:
     """ReAct metadata agent backed by LangGraph.
 
@@ -488,6 +505,10 @@ class UnifiedMetadataAgent:
     MAX_LANGGRAPH_RECURSION_LIMIT: ClassVar[int] = 25
 
     def __init__(self) -> None:
+        # Snapshot of the LLM settings baked into ``self._model``/``_agents``.
+        # ``get_agent`` compares it against the current runtime config and
+        # rebuilds when it drifts (e.g. a worker job refreshed DeepSeek creds).
+        self._llm_config_signature = _llm_config_signature()
         self._model = ChatOpenAI(
             model=runtime_config.llm_model,
             api_key=runtime_config.llm_api_key,
@@ -1573,7 +1594,15 @@ _agent_instance: UnifiedMetadataAgent | None = None
 
 def get_agent() -> UnifiedMetadataAgent:
     global _agent_instance
-    if _agent_instance is None:
+    signature = _llm_config_signature()
+    # Workers refresh ``runtime_config`` per job but never call the settings
+    # API that used to be the only rebuild trigger. Rebuild whenever the LLM
+    # settings drift from the snapshot taken at construction, so a config
+    # change in the web process reaches every worker without a restart.
+    if (
+        _agent_instance is None
+        or getattr(_agent_instance, "_llm_config_signature", None) != signature
+    ):
         _agent_instance = UnifiedMetadataAgent()
     return _agent_instance
 
