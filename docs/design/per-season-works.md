@@ -102,6 +102,7 @@
 
 ### 去重与手动合并
 
+- **派发时重复作品防御**：并发 metadata upsert 在 claim 生效前留下的重复 TVSeries/Movie 行，Agent 运行时按 `work_identity`（规范化标题 + 季号 + 年份守卫）识别为同一作品：合集 coverage 键折叠到同一簇根、单集/电影同样跨 work id 去重；跨作品候选不生成 `PendingDecision`（其持久 scope 只能表达一个具体 work id），改由偏好/LLM/启发式选定一个并跳过其余。
 - 聚类键（metadata_dedup.py `_title_keys`:134-152）改为**只在同 season_number 作品间聚类**（不同季标题再像也不合并；同季不同年仍是 reboot 证据，年份守卫保留）。
 - 修复现存 bug：`_repoint_series_children`/`_repoint_movie_children`/`merge_cross_type_duplicates` 三处补 `resource_work_links`/`resource_file_assignments` 的重指向（当前 dup 删除时被 FK CASCADE 静默删行，人工 manual 映射丢失；`rehome_series_as_movie`:60-88 已有正确实现可提炼共用）。
 - 新增手动合并入口 `POST /works/merge`（body: `{survivor_id, duplicate_ids, confirm: true}`）：复用 `_merge_series_group`，仅限同 season_number，人确认即绕过年份守卫；前端在合集详情页提供「合并作品」按钮。这同时是「守卫误挡」场景的常规修复工具。

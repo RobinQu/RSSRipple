@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.orm import selectinload
 
 from app.models.agent import Agent
 from app.models.agent_suggestion import AgentSuggestion
@@ -2946,3 +2947,190 @@ async def test_failed_candidate_is_retried_by_next_incremental_job(
         tasks = (await observer.scalars(select(DownloadTask))).all()
         assert {task.file_resource_id for task in tasks} == {r.id for r in resources}
     assert len(attempts) == 3  # Previously committed episode is deduplicated.
+
+
+# ---------------------------------------------------------------------------
+# Dispatch-time duplicate work-row dedup
+# ---------------------------------------------------------------------------
+
+
+class TestDuplicateWorkRowDedup:
+    @pytest.fixture(autouse=True)
+    def patch_transmission(self):
+        client_cls = MagicMock()
+        client_instance = MagicMock()
+        client_instance.add_torrent = MagicMock(
+            return_value=SimpleNamespace(id=1, name="x", hashString="h")
+        )
+        client_cls.return_value = client_instance
+        with patch("transmission_rpc.Client", client_cls):
+            yield client_instance
+
+    async def _make_agent(self, db_session, channel, downloader, **overrides):
+        base = dict(
+            id=_uuid(), name="dup-work-agent", channel_id=channel.id,
+            downloader_id=downloader.id, status="active",
+            scope_channel_wide=True, conflict_resolution="ask",
+        )
+        base.update(overrides)
+        agent = Agent(**base)
+        db_session.add(agent)
+        await db_session.flush()
+        await db_session.refresh(agent)
+        return agent
+
+    async def _twins(self, db_session):
+        first = TVSeries(
+            id=_uuid(), title_cn="靠死亡游戏混饭吃。",
+            title_en="死亡遊戯で飯を食う。", season_number=1,
+            start_date=datetime(2026, 1, 1).date(), content_type="tv",
+        )
+        second = TVSeries(
+            id=_uuid(), title_cn="靠死亡游戏混饭吃。",
+            title_en="死亡遊戯で飯を食う。", season_number=1,
+            start_date=datetime(2026, 1, 1).date(), content_type="tv",
+        )
+        db_session.add_all([first, second])
+        await db_session.flush()
+        return first, second
+
+    async def _reload(self, db_session, resources):
+        return list((await db_session.execute(
+            select(FileResource)
+            .where(FileResource.id.in_([resource.id for resource in resources]))
+            .options(selectinload(FileResource.series))
+        )).scalars().all())
+
+    async def test_batch_twin_works_dispatch_once(self, db_session, channel, downloader):
+        first, second = await self._twins(db_session)
+        agent = await self._make_agent(db_session, channel, downloader)
+        resources = [
+            _make_resource(
+                channel.id, series_id=work.id, episode=None, season=1,
+                is_batch=True, batch_scope="season",
+                episode_start=1, episode_end=11, guid=_uuid(),
+            )
+            for work in (first, second)
+        ]
+        db_session.add_all(resources)
+        await db_session.flush()
+        resources = await self._reload(db_session, resources)
+
+        result = await process_resources(agent, resources, db_session)
+
+        assert result.dispatched == 1
+        assert result.duplicates_skipped == 1
+        assert result.pending_decisions == 0
+        tasks = (await db_session.execute(select(DownloadTask))).scalars().all()
+        assert len(tasks) == 1
+
+    async def test_single_episode_twin_works_dispatch_once(
+        self, db_session, channel, downloader
+    ):
+        first, second = await self._twins(db_session)
+        agent = await self._make_agent(db_session, channel, downloader)
+        resources = [
+            _make_resource(channel.id, series_id=work.id, episode=1, guid=_uuid())
+            for work in (first, second)
+        ]
+        db_session.add_all(resources)
+        await db_session.flush()
+        resources = await self._reload(db_session, resources)
+
+        result = await process_resources(agent, resources, db_session)
+
+        assert result.dispatched == 1
+        assert result.duplicates_skipped == 1
+        assert result.pending_decisions == 0
+        tasks = (await db_session.execute(select(DownloadTask))).scalars().all()
+        assert len(tasks) == 1
+
+    async def test_cross_run_batch_task_on_twin_work_skips(
+        self, db_session, channel, downloader
+    ):
+        first, second = await self._twins(db_session)
+        agent = await self._make_agent(db_session, channel, downloader)
+        old_resource = _make_resource(
+            channel.id, series_id=first.id, episode=None, season=1,
+            is_batch=True, batch_scope="season",
+            episode_start=1, episode_end=11, guid=_uuid(),
+        )
+        new_resource = _make_resource(
+            channel.id, series_id=second.id, episode=None, season=1,
+            is_batch=True, batch_scope="season",
+            episode_start=1, episode_end=11, guid=_uuid(),
+        )
+        db_session.add_all([old_resource, new_resource])
+        await db_session.flush()
+        db_session.add(DownloadTask(
+            id=_uuid(), agent_id=agent.id, file_resource_id=old_resource.id,
+            downloader_id=downloader.id, status="downloading",
+            download_dir="/downloads/rssripple",
+        ))
+        await db_session.flush()
+        new_resource = (await self._reload(db_session, [new_resource]))[0]
+
+        result = await process_resources(agent, [new_resource], db_session)
+
+        assert result.dispatched == 0
+        assert result.duplicates_skipped == 1
+        tasks = (await db_session.execute(select(DownloadTask))).scalars().all()
+        assert len(tasks) == 1
+
+    async def test_cross_run_single_task_on_twin_work_skips(
+        self, db_session, channel, downloader
+    ):
+        first, second = await self._twins(db_session)
+        agent = await self._make_agent(db_session, channel, downloader)
+        old_resource = _make_resource(channel.id, series_id=first.id, episode=1, guid=_uuid())
+        new_resource = _make_resource(channel.id, series_id=second.id, episode=1, guid=_uuid())
+        db_session.add_all([old_resource, new_resource])
+        await db_session.flush()
+        db_session.add(DownloadTask(
+            id=_uuid(), agent_id=agent.id, file_resource_id=old_resource.id,
+            downloader_id=downloader.id, status="downloading",
+            download_dir="/downloads/rssripple",
+        ))
+        await db_session.flush()
+        new_resource = (await self._reload(db_session, [new_resource]))[0]
+
+        result = await process_resources(agent, [new_resource], db_session)
+
+        assert result.dispatched == 0
+        assert result.duplicates_skipped == 1
+        tasks = (await db_session.execute(select(DownloadTask))).scalars().all()
+        assert len(tasks) == 1
+
+    async def test_movie_twin_rows_dispatch_once(self, db_session, channel, downloader):
+        first = Movie(
+            id=_uuid(), title_cn="测试电影", title_en="Test Movie",
+            release_date=datetime(2026, 5, 1).date(), content_type="movie",
+        )
+        second = Movie(
+            id=_uuid(), title_cn="测试电影", title_en="Test Movie",
+            release_date=datetime(2026, 5, 1).date(), content_type="movie",
+        )
+        db_session.add_all([first, second])
+        await db_session.flush()
+        agent = await self._make_agent(db_session, channel, downloader)
+        resources = [
+            _make_resource(
+                channel.id, movie_id=movie.id, episode=None, season=None,
+                guid=_uuid(),
+            )
+            for movie in (first, second)
+        ]
+        db_session.add_all(resources)
+        await db_session.flush()
+        rows = list((await db_session.execute(
+            select(FileResource)
+            .where(FileResource.id.in_([resource.id for resource in resources]))
+            .options(selectinload(FileResource.movie))
+        )).scalars().all())
+
+        result = await process_resources(agent, rows, db_session)
+
+        assert result.dispatched == 1
+        assert result.duplicates_skipped == 1
+        tasks = (await db_session.execute(select(DownloadTask))).scalars().all()
+        assert len(tasks) == 1

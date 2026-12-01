@@ -74,12 +74,15 @@ MAX_METADATA_CONCURRENCY = 4
 
 # ── Per-work metadata serialization ──
 # The concurrency bounds total in-flight work, but several resources of the
-# SAME not-yet-persisted work can still run concurrently: each misses the
-# series/movie lookup (its siblings haven't committed yet), asks the agent,
-# and inserts its own duplicate TVSeries/Movie row. Serialize the metadata +
-# commit section per normalized search title so the first task's commit is
-# visible to the next task's lookup. Cross-process duplicates (PostgreSQL
-# replicas) remain possible; the daily dedup job is the backstop for those.
+# SAME not-yet-persisted work can still run concurrently in different worker
+# processes: each misses the series/movie lookup (its siblings haven't
+# committed yet). Within one process this lock serializes them; across
+# processes the auto-collection creation claim (work_creation_claims, keyed by
+# normalized collection title) makes the first creator win and later workers
+# reuse its committed shell. The dispatch layer additionally recognises any
+# duplicate work rows that predate the claim (normalized title + season + year
+# guard) and only downloads once. The daily dedup job remains the backstop for
+# merging historical duplicate rows.
 # The lock registry is LRU-bounded so a long-lived process cannot grow it
 # without limit as distinct work titles accumulate.
 _MAX_WORK_METADATA_LOCKS = 10_000

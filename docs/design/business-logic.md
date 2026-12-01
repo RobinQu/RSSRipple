@@ -112,10 +112,13 @@ fetch_channel_resources(channel, db)
   │     └─ h. db 批量提交
   │
   │     # 并发说明：e–h 的 metadata 处理按资源在独立短会话中并发执行（上限
-  │     # MAX_METADATA_CONCURRENCY=4），但同一作品（规范化 search_title 相同）
-  │     # 的资源在进程内串行锁下逐一处理并在锁内提交——否则多个同作品资源并发
-  │     # 查不到彼此尚未提交的 series/movie 行，会重复创建同一作品的记录。
-  │     # 跨进程（PostgreSQL 多副本）的重复仍由每日 04:00 dedup 兜底。
+  │     # MAX_METADATA_CONCURRENCY=4），同一作品（规范化 search_title 相同）的
+  │     # 资源在进程内串行锁下逐一处理并在提交内完成。跨进程冷创建由
+  │     # work_creation_claims 的唯一 claim key（规范化合集标题）收敛：先插入
+  │     # claim 的事务创建 series_group 壳，后到事务读取 claim 并复用已提交
+  │     # 目标（PG/Turso 同一套 ON CONFLICT 语义；失败随 metadata 事务回滚）；
+  │     # 即使历史/漏网数据仍有重复作品，Agent 派发也会按规范化标题+季号+
+  │     # 年份守卫识别为同一作品并只派发一次。
   │
   ├─ 4. 更新 channel.last_fetched_at = now, last_fetch_status="success",
   │        status = "active", last_fetch_error = null

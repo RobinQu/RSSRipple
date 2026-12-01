@@ -35,6 +35,12 @@ from app.services.resource_confirmation import (
     inspect_resource_confirmation,
 )
 from app.services.runtime_config import runtime_config
+from app.services.work_identity import (
+    movie_work_roots,
+    same_movie_work,
+    same_series_work,
+    series_work_roots,
+)
 from app.utils.download_paths import DownloadPathError, resolve_download_dir
 from app.utils.time import utcnow
 
@@ -805,6 +811,32 @@ async def _persist_suggestions(
 _BATCH_EPISODE_SENTINEL = -1
 
 
+def _loaded_work(resource: FileResource, attribute: str):
+    """Return a relationship only when it was eager-loaded.
+
+    Runtime duplicate-work detection must never trigger async lazy IO; callers
+    that did not load the relation fall back to exact-id matching.
+    """
+    state = inspect(resource, raiseerr=False)
+    if state is None or attribute in state.unloaded:
+        return None
+    return getattr(resource, attribute, None)
+
+
+def _duplicate_work_roots(
+    resources: list[FileResource],
+) -> tuple[dict[str, str], dict[str, str]]:
+    series_works: dict[str, TVSeries] = {}
+    movie_works: dict[str, Movie] = {}
+    for resource in resources:
+        series = _loaded_work(resource, "series")
+        if series is not None:
+            series_works[series.id] = series
+        movie = _loaded_work(resource, "movie")
+        if movie is not None:
+            movie_works[movie.id] = movie
+    return series_work_roots(series_works.values()), movie_work_roots(movie_works.values())
+
 
 def _batch_coverage_key(resource: FileResource) -> tuple | None:
     from app.services.resource_coverage import batch_coverage
@@ -816,6 +848,49 @@ def _batch_coverage_key(resource: FileResource) -> tuple | None:
     return kind, coverage
 
 
+def _remap_coverage(
+    coverage: tuple | None, identity_map: dict[str, str]
+) -> tuple | None:
+    if coverage is None or not identity_map:
+        return coverage
+    kind, entries = coverage
+    return kind, tuple(
+        (
+            work_kind,
+            identity_map.get(identity, identity),
+            season,
+            intervals,
+        )
+        for work_kind, identity, season, intervals in entries
+    )
+
+
+def _canonical_batch_coverage_key(
+    resource: FileResource,
+    coverage: tuple,
+    series_roots: dict[str, str],
+    movie_roots: dict[str, str],
+) -> tuple:
+    """Coverage key with duplicate work ids folded onto one cluster root."""
+    kind, entries = coverage
+    canonical = tuple(
+        (
+            work_kind,
+            (
+                series_roots.get(identity, identity)
+                if work_kind == "series"
+                else movie_roots.get(identity, identity)
+                if work_kind == "movie"
+                else identity
+            ),
+            season,
+            intervals,
+        )
+        for work_kind, identity, season, intervals in entries
+    )
+    return kind, canonical
+
+
 async def _find_existing_episode_task(
     agent: Agent,
     resource: FileResource,
@@ -824,9 +899,9 @@ async def _find_existing_episode_task(
     """Existing active/completed task of this agent occupying the same
     episode slot.
 
-    Slot identity is ``(series, episode)``: per-season works encode the
-    season in the work identity, so no season component is compared (the old
-    season-compatible matching was retired with the per-season model).
+    Slot identity is ``(series, episode)``. Two duplicate TVSeries rows for
+    the same show compare as the same work (normalized title + season + year
+    guard), so a task on the twin work still blocks a duplicate download.
     """
     stmt = (
         select(DownloadTask)
@@ -834,11 +909,51 @@ async def _find_existing_episode_task(
         .where(
             DownloadTask.agent_id == agent.id,
             _task_occupies_download_slot(),
-            FileResource.series_id == resource.series_id,
+            FileResource.series_id.is_not(None),
             FileResource.episode == resource.episode,
         )
+        .options(selectinload(DownloadTask.file_resource).selectinload(FileResource.series))
     )
-    return (await db.execute(stmt)).scalars().first()
+    resource_series = _loaded_work(resource, "series")
+    if resource_series is not None:
+        # Per-season works encode the season in the work row; prefilter by it
+        # so the Python title comparison only walks the same episode slot.
+        stmt = stmt.join(TVSeries, TVSeries.id == FileResource.series_id).where(
+            TVSeries.season_number == resource_series.season_number
+        )
+    for task in (await db.execute(stmt)).scalars():
+        task_series = _loaded_work(task.file_resource, "series")
+        if task.file_resource.series_id == resource.series_id:
+            return task
+        if resource_series is not None and same_series_work(resource_series, task_series):
+            return task
+    return None
+
+
+async def _find_existing_movie_task(
+    agent: Agent,
+    resource: FileResource,
+    db: AsyncSession,
+) -> DownloadTask | None:
+    """Existing occupied task for the same movie, including duplicate rows."""
+    stmt = (
+        select(DownloadTask)
+        .join(FileResource, DownloadTask.file_resource_id == FileResource.id)
+        .where(
+            DownloadTask.agent_id == agent.id,
+            _task_occupies_download_slot(),
+            FileResource.movie_id.is_not(None),
+        )
+        .options(selectinload(DownloadTask.file_resource).selectinload(FileResource.movie))
+    )
+    resource_movie = _loaded_work(resource, "movie")
+    for task in (await db.execute(stmt)).scalars():
+        task_movie = _loaded_work(task.file_resource, "movie")
+        if task.file_resource.movie_id == resource.movie_id:
+            return task
+        if resource_movie is not None and same_movie_work(resource_movie, task_movie):
+            return task
+    return None
 
 
 async def _find_active_batch_duplicate(
@@ -851,11 +966,15 @@ async def _find_active_batch_duplicate(
     the same content as ``resource``. Compared in Python because the coverage
     of multi-season packs lives in the link table / a JSON list (small N per
     agent+work). Links-carried packs (no flat FK) match against the agent's
-    other FK-less batch resources."""
+    other FK-less batch resources.
+
+    Duplicate TVSeries/Movie rows for the same show/film compare as the same
+    work, so a twin work's task still dedups the pack.
+    """
     if resource.movie_id:
-        work_filter = FileResource.movie_id == resource.movie_id
+        work_filter = FileResource.movie_id.is_not(None)
     elif resource.series_id:
-        work_filter = FileResource.series_id == resource.series_id
+        work_filter = FileResource.series_id.is_not(None)
     else:
         work_filter = and_(
             FileResource.series_id.is_(None),
@@ -874,10 +993,40 @@ async def _find_active_batch_duplicate(
             selectinload(DownloadTask.file_resource).selectinload(FileResource.work_links).selectinload(ResourceWorkLink.series),
             selectinload(DownloadTask.file_resource).selectinload(FileResource.file_assignments),
             selectinload(DownloadTask.file_resource).selectinload(FileResource.series),
+            selectinload(DownloadTask.file_resource).selectinload(FileResource.movie),
         )
     )
+    resource_series = _loaded_work(resource, "series")
+    resource_movie = _loaded_work(resource, "movie")
+    if resource.series_id and resource_series is not None:
+        stmt = stmt.join(TVSeries, TVSeries.id == FileResource.series_id).where(
+            TVSeries.season_number == resource_series.season_number
+        )
     for task in (await db.execute(stmt)).scalars():
-        if _batch_coverage_key(task.file_resource) == coverage:
+        existing = task.file_resource
+        if resource.series_id:
+            if existing.series_id != resource.series_id and not same_series_work(
+                resource_series, _loaded_work(existing, "series")
+            ):
+                continue
+            existing_coverage = _remap_coverage(
+                _batch_coverage_key(existing),
+                {existing.series_id: resource.series_id}
+                if existing.series_id
+                else {},
+            )
+        elif resource.movie_id:
+            if existing.movie_id != resource.movie_id and not same_movie_work(
+                resource_movie, _loaded_work(existing, "movie")
+            ):
+                continue
+            existing_coverage = _remap_coverage(
+                _batch_coverage_key(existing),
+                {existing.movie_id: resource.movie_id} if existing.movie_id else {},
+            )
+        else:
+            existing_coverage = _batch_coverage_key(existing)
+        if existing_coverage == coverage:
             return task
     return None
 
@@ -908,6 +1057,12 @@ def _batch_decision_key(key: tuple) -> tuple[tuple, str]:
     )
 
 
+def _group_spans_duplicate_works(cands: list[FileResource]) -> bool:
+    series_ids = {c.series_id for c in cands if c.series_id}
+    movie_ids = {c.movie_id for c in cands if c.movie_id}
+    return len(series_ids) > 1 or len(movie_ids) > 1
+
+
 async def _process_candidate_group(agent, key, cands, db, *, consumption_snapshot=None) -> bool:
     """Dispatch one coverage group; return whether it created a decision."""
     dispatch_options = {}
@@ -919,7 +1074,23 @@ async def _process_candidate_group(agent, key, cands, db, *, consumption_snapsho
     if len(cands) == 1:
         await dispatch_download(agent, cands[0], db, **dispatch_options)
         return False
-    if agent.conflict_resolution == "ask":
+
+    # A cross-work group only exists when duplicate TVSeries/Movie rows (from
+    # a concurrent metadata upsert) were folded into one coverage slot. The
+    # persisted PendingDecision scope encodes one concrete work id, so such a
+    # group cannot be presented as a normal choice: resolve it with the
+    # preference/LLM/heuristic chain and drop the twin instead.
+    series_ids = {c.series_id for c in cands if c.series_id}
+    movie_ids = {c.movie_id for c in cands if c.movie_id}
+    cross_work = _group_spans_duplicate_works(cands)
+    if cross_work:
+        logger.warning(
+            "[agent] duplicate work rows in one coverage group: series=%s "
+            "movies=%s resources=%s — auto-picking one",
+            sorted(series_ids), sorted(movie_ids), sorted(c.id for c in cands),
+        )
+
+    if agent.conflict_resolution == "ask" and not cross_work:
         if key[0] == "batch":
             pd_key, reason = _batch_decision_key(key)
             await create_pending_decision(
@@ -979,6 +1150,7 @@ async def process_resources(
         # already-loaded in-transaction edits intact rather than refreshing them.
         await db.refresh(agent, ["works"])
     rule_set = _build_rule_set(agent)
+    series_roots, movie_roots = _duplicate_work_roots(resources)
     candidates_by_key: dict[tuple, list[FileResource]] = {}
     suggestions: dict[str, dict] = {}
 
@@ -1065,8 +1237,21 @@ async def process_resources(
                 result.duplicates_skipped += 1
                 continue
             # Aggregate same-coverage versions for conflict resolution
-            # (ask → PendingDecision / auto → LLM pick → heuristic).
-            key = ("batch", resource.series_id or resource.movie_id, coverage)
+            # (ask → PendingDecision / auto → LLM pick → heuristic). Duplicate
+            # work rows are folded onto one cluster root first; the persisted
+            # decision key stays a concrete work id (cross-work groups bypass
+            # PendingDecision in _process_candidate_group).
+            canonical_coverage = _canonical_batch_coverage_key(
+                resource, coverage, series_roots, movie_roots
+            )
+            canonical_target = (
+                series_roots.get(resource.series_id, resource.series_id)
+                if resource.series_id
+                else movie_roots.get(resource.movie_id, resource.movie_id)
+                if resource.movie_id
+                else None
+            )
+            key = ("batch", canonical_target, canonical_coverage)
             candidates_by_key.setdefault(key, []).append(resource)
             result.matched += 1
             result.matched_resource_ids.append(resource.id)
@@ -1087,18 +1272,16 @@ async def process_resources(
 
         # Dedup check
         if resource.movie_id:
-            stmt = select(DownloadTask).where(
-                and_(
-                    DownloadTask.agent_id == agent.id,
-                    _task_occupies_download_slot(),
-                    DownloadTask.file_resource.has(movie_id=resource.movie_id),
-                )
-            )
-            existing = (await db.execute(stmt)).scalars().first()
+            existing = await _find_existing_movie_task(agent, resource, db)
             if existing:
                 result.duplicates_skipped += 1
                 continue
-            key = ("movie", resource.movie_id, None, None)
+            key = (
+                "movie",
+                movie_roots.get(resource.movie_id, resource.movie_id),
+                None,
+                None,
+            )
         else:
             dedup_enabled = work.enable_episode_dedup if work else True
             if dedup_enabled and resource.episode is not None:
@@ -1109,7 +1292,13 @@ async def process_resources(
             # Per-season works: the season lives in the work identity, so the
             # conflict slot is (series, episode); create_pending_decision
             # fills the decision's season from the work's season_number.
-            key = ("series", resource.series_id, resource.episode)
+            # Duplicate work rows share one cluster root so they are grouped
+            # together and resolved to a single download.
+            key = (
+                "series",
+                series_roots.get(resource.series_id, resource.series_id),
+                resource.episode,
+            )
 
         candidates_by_key.setdefault(key, []).append(resource)
         result.matched += 1
@@ -1121,6 +1310,7 @@ async def process_resources(
         await db.commit()
     guard_options = {"consumption_snapshot": consumption_snapshot} if consumption_snapshot is not None else {}
     for key, cands in candidates_by_key.items():
+        cross_work = _group_spans_duplicate_works(cands)
         await require_agent_execution_ownership()
         try:
             if autocommit:
@@ -1142,7 +1332,11 @@ async def process_resources(
                         await require_agent_execution_ownership()
                         return pending
 
-                if agent.conflict_resolution == "ask" and len(cands) >= 2:
+                if (
+                    agent.conflict_resolution == "ask"
+                    and len(cands) >= 2
+                    and not cross_work
+                ):
                     # This branch only persists a choice; it cannot send a
                     # download RPC. Retry the complete fresh transaction.
                     pending = await retry_on_lock(write_candidate)
@@ -1158,6 +1352,8 @@ async def process_resources(
                 result.pending_decisions += 1
             else:
                 result.dispatched += 1
+                if cross_work:
+                    result.duplicates_skipped += len(cands) - 1
         except ExecutionOwnershipLostError:
             raise
         except Exception as e:

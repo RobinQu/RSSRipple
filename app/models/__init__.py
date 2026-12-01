@@ -45,6 +45,7 @@ from app.models.storage_volume import StorageVolume
 from app.models.subtitle_group_mapping import SubtitleGroupMapping
 from app.models.webhook_delivery import WebhookDelivery
 from app.models.work_collection import WorkCollection
+from app.models.work_creation_claim import WorkCreationClaim
 from app.models.work_external_id import WorkExternalId
 
 __all__ = [
@@ -85,6 +86,7 @@ __all__ = [
     "AppSetting",
     "ApiKey",
     "WorkCollection",
+    "WorkCreationClaim",
     "WebhookDelivery",
     "Library",
     "StorageVolume",

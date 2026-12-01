@@ -423,6 +423,26 @@ class WorkExternalId(Base):
 - **回填**：`_apply_light_migrations` 启动时从存量 TVSeries/Movie 行的主 external_id 播种（幂等；仅 registry 源）。
 - **读取**：`find_work_by_external_id` 只按同 `work_type` 反查——另一类型的袋命中在 upsert 中被忽略（跨表收敛由 metadata_repository 跨表守卫与每日去重负责）。
 
+### WorkCreationClaim（自动作品冷创建 claim）
+
+```python
+class WorkCreationClaim(Base):
+    __tablename__ = "work_creation_claims"
+
+    claim_key: str                        # PK；collection:<normalize_title(合集标题)>
+    work_type: str                        # collection（保留未来扩展）
+    work_id: str                          # 预生成的目标行 UUID；无 FK（多态 owner）
+    created_at: datetime
+    # Index: ix_work_creation_claims_work_id
+```
+
+**语义与规则**：
+
+- 自动 `series_group` 壳合集没有外部身份，`(external_source, external_id)` 唯一索引无法防并发重复创建。冷创建前先用规范化合集标题抢占 claim key；先插入者创建合集，后到者等首个事务提交后读取 claim 并复用其 `work_id`。
+- claim 与目标行在同一事务：创建失败/回滚时 claim 一并回滚；目标合集被删除/吸收时调用 `release_work_creation_claims` 清理，读取时仍对 `work_id` 不存在或标题已改名的 stale claim 做一次释放重试。
+- 双后端使用同一 `INSERT ... ON CONFLICT DO NOTHING` 语义；Turso 的 MVCC 写冲突仍由既有事务重试边界处理。该表不参与作品/合集查询热路径，只影响冷创建。
+- 历史重复作品不依赖本表修复：Agent 派发按规范化标题 + 季号 + 年份守卫识别同作品并去重，每日 04:00 去重继续兜底合并。
+
 ### WorkCollection（作品合集 - 大 IP 系列分组）
 
 将同一 IP（攻壳机动队、蜘蛛侠、狮子王 …）的多个 TVSeries/Movie 归为一组。作品单季化后合集升级为**系列级元数据载体**：每部剧集作品**必属一个合集**（无自然合集时由 upsert 自动建 `external_source="series_group"` 的壳合集），系列级源身份（wikipedia/tmdb/imdb）落合集身份袋，季限定/跨语言标题变体收进合集 `aliases` 支撑两级标题兜底；Movie 的 `collection_id` 维持可空（电影合集逻辑不变）。

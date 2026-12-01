@@ -198,6 +198,9 @@ async def try_absorb_shell_collection(
         .where(FileResource.collection_id == shell.id)
         .values(collection_id=collection.id)
     )
+    from app.services.work_creation_claim import release_work_creation_claims
+
+    await release_work_creation_claims(db, [shell.id])
     await db.delete(shell)
     await db.flush()
     work.collection_id = collection.id
@@ -328,6 +331,9 @@ async def try_absorb_same_name_collection(
             .where(FileResource.collection_id == source.id)
             .values(collection_id=collection.id)
         )
+        from app.services.work_creation_claim import release_work_creation_claims
+
+        await release_work_creation_claims(db, [source.id])
         await db.delete(source)
         await db.flush()
         logger.info(

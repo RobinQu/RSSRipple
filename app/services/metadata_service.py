@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import uuid
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -62,6 +63,12 @@ from app.services.metadata_source_registry import (
 )
 from app.services.resource_parser import season_from_title, strip_season_from_title
 from app.services.text_normalizer import normalize_title, similarity_score
+from app.services.work_creation_claim import (
+    claim_work_creation,
+    collection_claim_key,
+    get_work_creation_claim,
+    release_work_creation_claim,
+)
 from app.utils.time import utcnow
 
 logger = logging.getLogger(__name__)
@@ -1292,8 +1299,78 @@ async def _apply_collection_poster(collection: WorkCollection, data: dict) -> No
     collection.poster_url = local_url or remote_poster
 
 
+def _series_collection_title(
+    data: dict, *, preserve_full_title: bool = False
+) -> str:
+    """Collection title produced by ``_create_series_collection``.
+
+    Kept as one helper so the creation claim key is computed from exactly the
+    title the row will carry.
+    """
+    raw_cn = data.get("title_cn")
+    raw_en = data.get("title_en") or data.get("original_title")
+    base_cn = strip_season_from_title(raw_cn)
+    base_en = strip_season_from_title(raw_en)
+    if preserve_full_title:
+        base_cn = raw_cn or base_cn
+        base_en = raw_en or base_en
+    return (base_cn or base_en or data.get("original_title") or "未命名系列")[:512]
+
+
+def _collection_claim_matches(collection: WorkCollection, claim_title: str) -> bool:
+    """Whether a claimed collection still owns the claim's normalized title."""
+    normalized = normalize_title(claim_title)
+    if not normalized:
+        return True
+    candidates = [
+        collection.title_cn,
+        collection.title_en,
+        *(collection.aliases or []),
+    ]
+    return any(
+        normalize_title(candidate) == normalized
+        for candidate in candidates
+        if candidate
+    )
+
+
+async def _find_existing_series_collection(
+    db: AsyncSession, data: dict
+) -> WorkCollection | None:
+    """Collection identity-bag lookup, then the two-level title fallback."""
+    raw_external_id = data.get("external_id")
+    raw_source = data.get("external_source")
+    canonical_id = canonicalize_external_id(
+        raw_external_id, raw_source, data.get("content_type")
+    )
+    if canonical_id:
+        granularity, series_level_id, _ = _identity_granularity(
+            raw_source, canonical_id
+        )
+        if granularity != "season" and series_level_id:
+            collection = await find_work_by_external_id(
+                db, "collection", raw_source, raw_external_id
+            )
+            if collection is not None:
+                return collection
+    titles = [
+        title for title in (
+            data.get("title_cn"),
+            data.get("title_en"),
+            data.get("original_title"),
+            *(data.get("alt_titles") or []),
+        )
+        if title
+    ]
+    return await _find_collection_by_titles(db, titles)
+
+
 async def _create_series_collection(
-    db: AsyncSession, data: dict, *, preserve_full_title: bool = False
+    db: AsyncSession,
+    data: dict,
+    *,
+    preserve_full_title: bool = False,
+    collection_id: str | None = None,
 ) -> WorkCollection:
     """Create the shell collection for a freshly-matched series-level entity.
 
@@ -1324,7 +1401,10 @@ async def _create_series_collection(
     remote_poster = data.get("poster_url")
     local_poster = await download_and_cache_poster(remote_poster)
     collection = WorkCollection(
-        title_cn=(base_cn or base_en or data.get("original_title") or "未命名系列")[:512],
+        id=collection_id or str(uuid.uuid4()),
+        title_cn=_series_collection_title(
+            data, preserve_full_title=preserve_full_title
+        ),
         title_en=base_en,
         aliases=aliases or None,
         external_id=None,
@@ -1335,6 +1415,94 @@ async def _create_series_collection(
     db.add(collection)
     await db.flush()
     return collection
+
+
+async def _get_or_create_series_collection(
+    db: AsyncSession,
+    data: dict,
+    *,
+    preserve_full_title: bool = False,
+) -> tuple[WorkCollection, bool]:
+    """Find or claim-create the auto collection for one matched series entity.
+
+    Returns ``(collection, created)``. The claim closes the cross-process
+    race where two metadata workers both miss each other's uncommitted
+    collection: the first transaction claims the normalized title and creates
+    the row, later transactions reuse the committed claim target.
+
+    The claim row is inserted in the same transaction as the collection, so a
+    failed metadata savepoint rolls both back. Stale claims (collection
+    deleted/absorbed) are dropped and retried.
+    """
+    existing = await _find_existing_series_collection(db, data)
+    if existing is not None:
+        return existing, False
+
+    claim_title = _series_collection_title(
+        data, preserve_full_title=preserve_full_title
+    )
+    claim_key = (
+        None
+        if claim_title == "未命名系列"
+        else collection_claim_key(claim_title)
+    )
+    if claim_key is None:
+        # No usable normalized title: keep the legacy claim-free path.
+        collection = await _create_series_collection(
+            db, data, preserve_full_title=preserve_full_title
+        )
+        return collection, True
+
+    for _attempt in range(3):
+        collection_id = str(uuid.uuid4())
+        if await claim_work_creation(
+            db,
+            claim_key=claim_key,
+            work_type="collection",
+            work_id=collection_id,
+        ):
+            # Rolling upgrades may still have an old worker that created an
+            # unclaimed shell between our first lookup and the claim. Re-check
+            # before inserting; release the claim back when we reuse it.
+            existing = await _find_existing_series_collection(db, data)
+            if existing is not None:
+                await release_work_creation_claim(db, claim_key)
+                await db.flush()
+                return existing, False
+            collection = await _create_series_collection(
+                db,
+                data,
+                preserve_full_title=preserve_full_title,
+                collection_id=collection_id,
+            )
+            return collection, True
+
+        claim = await get_work_creation_claim(db, claim_key)
+        if claim is not None:
+            collection = await db.get(
+                WorkCollection, claim.work_id, populate_existing=True
+            )
+            if collection is not None and _collection_claim_matches(
+                collection, claim_title
+            ):
+                return collection, False
+            # The target was deleted/absorbed or renamed away: release the
+            # stale claim and try to claim again.
+            await release_work_creation_claim(db, claim_key)
+            await db.flush()
+
+        existing = await _find_existing_series_collection(db, data)
+        if existing is not None:
+            return existing, False
+
+    logger.warning(
+        "[metadata] collection claim %r kept changing; creating without "
+        "claim (title=%r)", claim_key, claim_title,
+    )
+    collection = await _create_series_collection(
+        db, data, preserve_full_title=preserve_full_title
+    )
+    return collection, True
 
 
 async def _bag_entity_ids_by_granularity(
@@ -1605,6 +1773,7 @@ async def _resolve_collection_member(
     granularity: str,
     series_level_id: str | None,
     expected_series_id: str | None = None,
+    preserve_full_title: bool = False,
 ) -> TVSeries | None:
     """Resolve an evidenced season; collection size never determines a season.
 
@@ -1663,6 +1832,7 @@ async def _resolve_collection_member(
             canonical_id=canonical_id,
             granularity=granularity,
             series_level_id=series_level_id,
+            preserve_full_title=preserve_full_title,
         )
     await _update_series_from_entity(
         db, work, data,
@@ -1745,11 +1915,11 @@ async def create_or_update_series_from_external(
     # entity season above can still resolve ambiguity without guessing.
     if season is None and season_ambiguous:
         _require_series_target(expected_series_id, None)
-        collection = await find_collection_for_entity(db, data)
-        if collection is None:
-            collection = await _create_series_collection(
-                db, data, preserve_full_title=_has_unresolved_title_qualifier(data)
-            )
+        collection, _created = await _get_or_create_series_collection(
+            db,
+            data,
+            preserve_full_title=_has_unresolved_title_qualifier(data),
+        )
         await _bag_entity_ids_by_granularity(
             db, work=None, collection=collection, data=data,
             series_level_id=series_level_id,
@@ -1873,7 +2043,7 @@ async def create_or_update_series_from_external(
         coll_ids = {candidate.collection_id for candidate in candidates if candidate.collection_id}
         collection = await db.get(WorkCollection, next(iter(coll_ids))) if len(coll_ids) == 1 else None
         if collection is None:
-            collection = await _create_series_collection(db, data)
+            collection, _created = await _get_or_create_series_collection(db, data)
         _merge_collection_aliases(collection, data)
         await _apply_collection_poster(collection, data)
         await _bag_entity_ids_by_granularity(
@@ -1907,11 +2077,10 @@ async def create_or_update_series_from_external(
             # season's work — the pre-split fallback's bug).
             _require_series_target(expected_series_id, None)
             coll_id = next((c.collection_id for c in candidates if c.collection_id), None)
-            collection = (
-                await db.get(WorkCollection, coll_id)
-                if coll_id
-                else await _create_series_collection(db, data)
-            )
+            if coll_id:
+                collection = await db.get(WorkCollection, coll_id)
+            else:
+                collection, _created = await _get_or_create_series_collection(db, data)
             return await _resolve_collection_member(
                 db, data, collection, season,
                 raw_source=raw_source, canonical_id=canonical_id,
@@ -1961,7 +2130,7 @@ async def create_or_update_series_from_external(
     # the base IP name stays available for the real first season.
     _require_series_target(expected_series_id, None)
     qualified = season is None and _has_unresolved_title_qualifier(data)
-    collection = await _create_series_collection(
+    collection, created = await _get_or_create_series_collection(
         db, data, preserve_full_title=qualified
     )
     if season is None:
@@ -1970,6 +2139,17 @@ async def create_or_update_series_from_external(
             series_level_id=series_level_id,
         )
         return None
+    if not created:
+        # A concurrent matcher created the collection after our initial
+        # lookup. Reuse its season member (or lazily create it under the
+        # collection row lock) instead of inserting a duplicate work.
+        return await _resolve_collection_member(
+            db, data, collection, season,
+            raw_source=raw_source, canonical_id=canonical_id,
+            granularity=granularity, series_level_id=series_level_id,
+            expected_series_id=expected_series_id,
+            preserve_full_title=qualified,
+        )
     return await _create_season_work(
         db, data, collection, season,
         raw_source=raw_source, raw_external_id=raw_external_id,

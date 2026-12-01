@@ -237,6 +237,8 @@ docker compose up -d
 
 Agent 定向补偿新增 `agent_resource_requests` 表，由模型注册后的 `create_all` 为新装/旧库创建，无存量请求回填。PostgreSQL 与 Turso 均使用非空 `(agent_id,resource_id)` 联合唯一键及两个 ON DELETE CASCADE 外键；重复启动保留 revision、错误与重试时间，不重置待处理请求。
 
+自动合集冷创建新增 `work_creation_claims` 表（`claim_key` 主键 + `work_id` 索引），由 `create_all` 在 PostgreSQL/Turso 幂等建立，无需存量回填；claim 与目标合集同事务写入/回滚，合集删除/吸收时清理。旧版本不读取该表，回退可保留结构；混跑期间旧 worker 仍可能创建无 claim 的壳合集，新代码的 claim 后重查会复用它们。
+
 
 ### 启动时修复孤儿季作品
 

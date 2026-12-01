@@ -125,6 +125,9 @@ async def remove_collection(db: AsyncSession, collection: WorkCollection) -> Non
     await db.execute(update(Movie).where(Movie.collection_id == collection.id).values(collection_id=None))
     await reconcile_resources(db, collection.id, series_ids, movie_ids, deleting=True)
     await delete_external_ids_for_work(db, "collection", collection.id)
+    from app.services.work_creation_claim import release_work_creation_claims
+
+    await release_work_creation_claims(db, [collection.id])
     await db.delete(collection)
     await db.flush()
 
