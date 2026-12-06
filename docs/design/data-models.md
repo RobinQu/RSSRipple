@@ -242,6 +242,8 @@ Dashboard 待确认扫描索引：`Index(confirmation_ignored_at, created_at, id
 - `ambiguous` 只对**单集 tv 资源**有意义：合集资源（`is_batch`，按内容覆盖度去重）与电影链接资源（无集号/季号问题）携带的 ambiguous 一律为残留标记——派发流程的 ambiguous 分支跳过这两类；Dashboard「待确认」列表（`pending_confirmations`）同样排除。各人工修订入口负责了结残留：标记为合集（PATCH `/resources/{id}`）置 `manual`；重新链接为电影（`/metadata/link`）或将作品 `content_type` 改为非 tv（PUT `/series/{id}`）置 null。存量遗留行由启动轻迁移 `ambiguous_stale_clear` 一次性清理（合集→`manual`，电影链接/非 tv 作品链接→null，app_settings 哨兵保证只跑一次）。
 - `episode_confidence` 值：`raw` / `reconciled` / `ambiguous` / `manual` / `None`（老数据）。
 
+**Season 推理**：统一实现在 `app/services/season_resolution.py`，证据顺序为显式标题/路径季标记 → per-season 作品身份（`season_number=1` 仅 post-split 作品可信）→ 合集唯一季 → 集号唯一归属 → 同合集同集号 trusted 兄弟资源 → 绝对集号换算；冲突保持 `ambiguous`。单成员合集无标题/entity/`#sN` 支持的高季号标记为 suspect，不自动关联；存量由 dry-run 脚本 `scripts/backfill_season_resolution.py` 回填。
+
 **reconciliation 的触发路径**：早期只在 MetadataAgent 的 `_apply_to_resource` 里执行，导致免 Agent 的链接路径（已知作品短路、ChannelRawTitleMapping、本地模糊 auto-link ≥85）完全绕过 reconcile——同一作品的新集恰恰都走这些路径。现在 `reconcile_linked_series_resource()` 作为统一的链接后步骤挂到全部四条路径：agent 完整路径优先用当次 `matched_entity.seasons` 做算术，其余路径（及 entity 缺 seasons 的兜底）用 `seasons_map_for_work`（季作品自身的 `season_number`→`number_of_episodes`；legacy 未拆分行回退惰性 `seasons` 列）。`NN(MM)` 预解析不受影响，仍在抓取期先行处理。
 
 **Metadata prompt 的作品历史 few-shot**：MetadataAgent 构造生产 prompt 时，若标题与本地库中某 series 模糊匹配（≥70），注入该系列的集数编号约定（`seasons` 每季集数）和最近 5 条 sibling 解析示例（`episode_confidence` 为 `reconciled`/`manual` 的资源：title → S/E + absolute），引导模型与历史解析保持一致的季/集编号。

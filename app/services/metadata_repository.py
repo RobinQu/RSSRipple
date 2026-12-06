@@ -371,7 +371,9 @@ async def _apply_to_resource(
                     resource.movie_id = None
                     resource.audio_work_id = None
                 else:
-                    # Season indeterminate over a collection: park the
+                    # Season indeterminate over a collection: first try the
+                    # deterministic collection resolver (single season work /
+                    # unique episode count / trusted sibling), then park the
                     # resource on the collection for Channel confirmation
                     # (挂合集待确认), never guess a season work.
                     from app.services.metadata_episode_reconcile import (
@@ -380,8 +382,14 @@ async def _apply_to_resource(
                     from app.services.metadata_service import (
                         find_collection_for_entity,
                     )
+                    from app.services.season_resolution import (
+                        try_assign_collection_season,
+                    )
+
                     collection = await find_collection_for_entity(db, meta.matched_entity)
-                    if collection is not None:
+                    if collection is not None and not await try_assign_collection_season(
+                        db, resource, collection, entity=meta.matched_entity
+                    ):
                         park_resource_on_collection(resource, collection)
 
         # Post-link reconciliation + season-uncertain marking (P3): shared

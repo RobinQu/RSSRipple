@@ -2365,6 +2365,39 @@ async def reconcile_linked_series_resource(
         series = await _repoint_explicit_season_work(
             db, resource, series, entity=entity
         )
+    if getattr(resource, "season", None) is None and series.collection_id:
+        from app.services.season_resolution import resolve_linked_series_season
+
+        decision = await resolve_linked_series_season(
+            db, resource, series, entity=entity
+        )
+        if decision.confidence == "suspect":
+            # A high season number with no supporting title/entity evidence
+            # (e.g. episode 9 leaking into season_number) must not be
+            # propagated. Keep the resource on the collection for review.
+            from app.services.metadata_episode_reconcile import (
+                park_resource_on_collection,
+            )
+
+            collection = await db.get(WorkCollection, series.collection_id)
+            if collection is not None:
+                park_resource_on_collection(resource, collection)
+            elif getattr(resource, "episode_confidence", None) != "manual":
+                resource.episode_confidence = "ambiguous"
+            return
+        if decision.member is not None and decision.season is not None:
+            resource.series_id = decision.member.id
+            resource.season = decision.season
+            if decision.episode is not None and getattr(resource, "episode", None) is None:
+                resource.episode = decision.episode
+            series = decision.member
+            if getattr(resource, "episode_confidence", None) != "manual":
+                resource.episode_confidence = (
+                    "raw"
+                    if decision.confidence
+                    in ("explicit", "work_identity", "collection_single")
+                    else "reconciled"
+                )
     from app.services.episode_history import (
         apply_episode_history_reconcile,
         apply_per_season_history_default,
@@ -3094,14 +3127,22 @@ async def fetch_and_link_metadata(db: AsyncSession, resource: Any, channel: Any)
                 resource.movie_id = None
                 resource.metadata_matched_at = utcnow()
             else:
-                # Season indeterminate over a collection: park the resource
-                # on the collection for Channel confirmation (挂合集待确认).
+                # Season indeterminate over a collection: try deterministic
+                # collection resolution first; only park when no unique season
+                # work can be inferred.
                 from app.services.metadata_episode_reconcile import (
                     park_resource_on_collection,
                 )
+                from app.services.season_resolution import (
+                    try_assign_collection_season,
+                )
+
                 collection = await find_collection_for_entity(db, best)
-                if collection is not None:
+                if collection is not None and not await try_assign_collection_season(
+                    db, resource, collection, entity=best
+                ):
                     park_resource_on_collection(resource, collection)
+                if collection is not None:
                     resource.metadata_matched_at = utcnow()
                 else:
                     _record_unmatched_attempt(resource, "not_found")
@@ -3320,16 +3361,29 @@ async def manual_link_metadata(
         content_type = "tv"
         movie_id = None
         if entity is None:
-            # Season indeterminate over a collection: park the resource on
-            # the collection for Channel confirmation; no per-work mapping is
-            # written (there is no work to point it at).
+            # Season indeterminate over a collection: deterministic
+            # collection resolution first; park only when no unique season
+            # work can be inferred.
             from app.services.metadata_episode_reconcile import (
                 park_resource_on_collection,
             )
+            from app.services.season_resolution import (
+                try_assign_collection_season,
+            )
+
             collection = await find_collection_for_entity(db, selected_result)
-            if collection is not None:
+            if collection is not None and not await try_assign_collection_season(
+                db, resource, collection, entity=selected_result
+            ):
                 park_resource_on_collection(resource, collection)
-            series_id = None
+            series_id = resource.series_id
+            if series_id:
+                series = await db.get(TVSeries, series_id)
+                if series is not None:
+                    await reconcile_linked_series_resource(
+                        db, resource, series=series, entity=selected_result,
+                        repair_season_identity=False,
+                    )
         else:
             resource.series_id = entity.id
             resource.movie_id = None

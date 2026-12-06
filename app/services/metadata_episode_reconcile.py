@@ -294,6 +294,19 @@ def work_verified_season(series) -> int | None:
         return n
     if verified_season_count(season_evidence_from_series(series)) == 1:
         return 1
+    # Post-split per-season rows carry an explicit collection slot and their
+    # own episode count; unlike a legacy series-level row, ``season_number=1``
+    # is a real identity here (the user-approved "trust per-season work"
+    # rule). Legacy multi-season evidence is rejected above.
+    if (
+        getattr(series, "collection_id", None)
+        and isinstance(getattr(series, "number_of_episodes", None), int)
+        and not isinstance(series.number_of_episodes, bool)
+        and series.number_of_episodes > 0
+        and not getattr(series, "seasons", None)
+        and getattr(series, "number_of_seasons", None) is None
+    ):
+        return 1
     return None
 
 

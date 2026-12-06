@@ -68,6 +68,19 @@
 4. 袋全部落空时的标题兜底改为**两级**：基础标题（剥季）匹配合集（归一化 + aliases）；再在合集内按季号选作品；合集也没有才新建「合集 + 季作品」。现有 upsert 兜底会把「第三季」标题剥季后撞上 S1 作品（metadata_service.py:817-841），必须改为季感知。
 5. web fallback（metadata_web_fallback.py）身份按其注册表粒度落袋（系列级 id 落合集袋），其余不变。
 
+## 三A、Season 推理证据阶梯
+
+统一由 `app/services/season_resolution.py` 提供，所有 metadata 链接路径共用：
+
+1. **显式季标记**：标题 / 搜索标题 / 文件路径中的 `Sxx`、`Season N`、`第N季`、`Nth Season` 等；冲突时 ambiguous。
+2. **Per-season 作品身份**：`season_number≠1` 直接可信；`season_number=1` 在 post-split 作品（有 `collection_id`、`number_of_episodes>0`、无 legacy 多季列）时可信。单成员合集里无标题/entity/合成 `#sN` 证据的高季号视为 suspect，不自动传播。
+3. **合集唯一季**：只有一个非特典季作品时直接采用。
+4. **集号唯一归属**：多个季作品时用各季 `number_of_episodes` 判断；仅唯一命中才采用。
+5. **兄弟资源**：同合集、同 episode 的 trusted 资源若季号一致，可复用。
+6. **绝对集号**：沿合集成员累计集数定位唯一季。
+
+任何一步冲突或候选不唯一都保持 `ambiguous`；不因缺季标记直接默认 S1。存量 ambiguous 可用 `scripts/backfill_season_resolution.py`（默认 dry-run，`--apply` 执行；不修改作品 `season_number`，不覆盖 manual）按本阶梯回填。
+
 ## 四、各子系统语义
 
 ### 退役与保留的机制
