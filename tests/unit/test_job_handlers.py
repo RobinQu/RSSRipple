@@ -30,6 +30,7 @@ from app.job_handlers import (
     _handle_refresh_channel_works,
     _handle_refresh_resource_organize,
     _handle_refresh_works_metadata,
+    _handle_reprocess_resource_metadata,
     _handle_resolve_magnet_torrent,
     _handle_sync_progress,
     _refresh_runtime_config,
@@ -417,6 +418,25 @@ async def test_refresh_resource_organize_handler(db_engine, monkeypatch):
     result = await _handle_refresh_resource_organize({"resource_id": "rid"})
     regen.assert_awaited_once()
     assert result == {"status": "done", "regenerated": 1}
+
+
+@pytest.mark.asyncio
+async def test_reprocess_metadata_handler_refreshes_organize(monkeypatch):
+    process = AsyncMock()
+    refresh = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        "app.services.fetch_service._process_resource_metadata", process
+    )
+    monkeypatch.setattr(
+        "app.services.resource_organize_refresh.enqueue_resource_organize_refresh",
+        refresh,
+    )
+    result = await _handle_reprocess_resource_metadata({
+        "resource_id": "rid", "channel_id": "cid",
+    })
+    assert result == {"status": "done"}
+    process.assert_awaited_once()
+    refresh.assert_awaited_once_with("rid")
 
 
 @pytest.mark.asyncio

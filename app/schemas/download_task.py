@@ -68,6 +68,9 @@ class ManualTaskImportRequest(BaseModel):
     magnet_links: list[str] = Field(default_factory=list)
     torrents: list[ManualTorrentUpload] = Field(default_factory=list)
     keep_seeding: bool | None = None
+    # Default on: run the normal metadata/work-link/file-assignment pipeline
+    # in the background after the tasks are created.
+    parse_metadata: bool = True
 
     @model_validator(mode="after")
     def _validate_batch_size(self) -> "ManualTaskImportRequest":
@@ -86,6 +89,7 @@ class ManualTaskImportCreated(BaseModel):
     resource_id: str
     title: str
     status: str
+    metadata_queued: bool = False
 
 
 class ManualTaskImportFailure(BaseModel):

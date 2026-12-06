@@ -607,6 +607,14 @@ async def _handle_reprocess_resource_metadata(payload: dict) -> dict:
                 async with committed_session() as session:
                     await finish_request(session, request_id, resource_id)
                     await require_execution_ownership()
+            # The metadata pipeline may have completed after the download task
+            # already produced a notification snapshot. Refresh that snapshot
+            # and replan pending/failed organize plans from the new graph.
+            from app.services.resource_organize_refresh import (
+                enqueue_resource_organize_refresh,
+            )
+
+            await enqueue_resource_organize_refresh(resource_id)
     # Legacy queued payloads have no durable request. Never infer ownership
     # of a historical manual-ignore timestamp or clear it indiscriminately.
     return {"status": "done"}

@@ -261,8 +261,9 @@ async def import_downloader_tasks(
     """Create download tasks from pasted magnet links and/or uploaded torrents.
 
     Invalid entries are reported per item so a batch keeps its valid members.
-    Manual imports bypass Agents/channel metadata and are parked in an internal
-    hidden Channel (see ``app.services.manual_task_import``).
+    Manual imports bypass Agents but automatically queue the normal metadata /
+    work-link / file-assignment pipeline; their resources are parked in an
+    internal, inactive Channel (visible for manual repair).
     """
     from app.services.manual_task_import import (
         ImportFailure,
@@ -303,7 +304,11 @@ async def import_downloader_tasks(
     created = []
     if prepared:
         created = await import_manual_tasks(
-            db, dl, prepared, keep_seeding=body.keep_seeding
+            db,
+            dl,
+            prepared,
+            keep_seeding=body.keep_seeding,
+            parse_metadata=body.parse_metadata,
         )
     response = ManualTaskImportResponse(
         created=[
@@ -312,6 +317,7 @@ async def import_downloader_tasks(
                 resource_id=item.resource_id,
                 title=item.title,
                 status=item.status,
+                metadata_queued=item.metadata_queued,
             )
             for item in created
         ],

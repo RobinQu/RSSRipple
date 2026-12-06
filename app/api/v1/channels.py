@@ -35,6 +35,13 @@ def _not_found(message: str = "Channel not found"):
     )
 
 
+def _is_manual_channel(channel: Channel) -> bool:
+    """The internal direct-import channel is visible for repair but not a feed."""
+    from app.services.manual_task_import import MANUAL_CHANNEL_URL
+
+    return channel.url == MANUAL_CHANNEL_URL
+
+
 def _already_running(existing_job: dict | None = None):
     return JSONResponse(
         status_code=409,
@@ -99,22 +106,12 @@ async def list_channels(
 ):
     from app.models.agent import Agent
     from app.models.file_resource import FileResource
-    from app.services.manual_task_import import MANUAL_CHANNEL_URL
 
     offset = (page - 1) * page_size
-    # The internal manual-import channel parks resources created by direct
-    # downloader task imports; it is not an RSS subscription and is hidden.
-    visible = Channel.url != MANUAL_CHANNEL_URL
-    total_q = await db.execute(
-        select(func.count()).select_from(Channel).where(visible)
-    )
+    total_q = await db.execute(select(func.count()).select_from(Channel))
     total = total_q.scalar_one()
     result = await db.execute(
-        select(Channel)
-        .where(visible)
-        .order_by(Channel.created_at.desc())
-        .offset(offset)
-        .limit(page_size)
+        select(Channel).order_by(Channel.created_at.desc()).offset(offset).limit(page_size)
     )
     channels = result.scalars().all()
     channel_ids = [channel.id for channel in channels]
@@ -321,6 +318,21 @@ async def update_channel(
         return _not_found()
     old_metadata_source = channel.metadata_source
     update_data = body.model_dump(exclude_unset=True)
+    if _is_manual_channel(channel):
+        if "url" in update_data and update_data["url"] != channel.url:
+            return JSONResponse(status_code=422, content={
+                "success": False, "data": None,
+                "error": {"code": "VALIDATION_ERROR",
+                          "message": "The internal manual-import channel URL cannot be changed"},
+                "meta": {},
+            })
+        if update_data.get("status") == "active":
+            return JSONResponse(status_code=422, content={
+                "success": False, "data": None,
+                "error": {"code": "VALIDATION_ERROR",
+                          "message": "The internal manual-import channel cannot be activated"},
+                "meta": {},
+            })
     if "field_mapping" in update_data and not _valid_field_mapping(update_data.get("field_mapping")):
         return JSONResponse(status_code=422, content={
             "success": False,
@@ -405,6 +417,13 @@ async def delete_channel(channel_id: str, db: AsyncSession = Depends(get_db)):
     channel = await db.get(Channel, channel_id)
     if not channel:
         return _not_found()
+    if _is_manual_channel(channel):
+        return JSONResponse(status_code=409, content={
+            "success": False, "data": None,
+            "error": {"code": "DELETE_BLOCKED",
+                      "message": "The internal manual-import channel cannot be deleted"},
+            "meta": {},
+        })
     await db.delete(channel)
     return success_response({"deleted": True})
 
@@ -438,6 +457,13 @@ async def resume_channel(channel_id: str, db: AsyncSession = Depends(get_db)):
     channel = await db.get(Channel, channel_id)
     if not channel:
         return _not_found()
+    if _is_manual_channel(channel):
+        return JSONResponse(status_code=409, content={
+            "success": False, "data": None,
+            "error": {"code": "INVALID_STATE",
+                      "message": "The internal manual-import channel cannot be activated"},
+            "meta": {},
+        })
     channel.status = "active"
     await db.flush()
     await db.refresh(channel)
@@ -449,6 +475,13 @@ async def fetch_channel(channel_id: str, force: bool = False, db: AsyncSession =
     channel = await db.get(Channel, channel_id)
     if not channel:
         return _not_found()
+    if _is_manual_channel(channel):
+        return JSONResponse(status_code=409, content={
+            "success": False, "data": None,
+            "error": {"code": "INVALID_STATE",
+                      "message": "The internal manual-import channel is not an RSS feed"},
+            "meta": {},
+        })
     if channel.status == "inactive":
         return JSONResponse(status_code=409, content={
             "success": False, "data": None,

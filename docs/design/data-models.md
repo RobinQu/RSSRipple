@@ -167,7 +167,7 @@ class FileResource(Base):
     updated_at: datetime
 ```
 
-**手动导入资源**：下载器详情的批量建任务不经过 RSS/Agent，但任务仍要求 `FileResource`，因此首次导入惰性创建固定 id 的内部 Channel（URL `manual://downloads`、`status=inactive`，不出现在频道列表且不参与调度）。导入资源写 `confirmation_ignored_at`（跳过元数据待确认/回填）；上传种子的 `torrent_file` 指向 `TORRENT_CACHE_DIR` 下 `<resource_id>-<sha256>.torrent`，`torrent_url` 记录由 info dict 计算的 v1 magnet（不可计算时为 `manual://torrent/<id>` 占位），派发时优先推送缓存字节。
+**手动导入资源**：下载器详情的批量建任务不经过 RSS/Agent，但任务仍要求 `FileResource`，因此首次导入惰性创建固定 id 的内部 Channel（URL `manual://downloads`、`status=inactive`、metadata agent 开启）。该 Channel 在频道列表可见供人工修正，但不参与调度抓取，也排除在全局 metadata backfill 外。导入资源写 `confirmation_ignored_at`（跳过元数据待确认）；发布 `created` publication 后按默认开启的 `parse_metadata` 写持久化 reparse 请求，后台走统一 metadata/文件关联管线。上传种子的 `torrent_file` 指向 `TORRENT_CACHE_DIR` 下 `<resource_id>-<sha256>.torrent`，`torrent_url` 记录由 info dict 计算的 v1 magnet（不可计算时为 `manual://torrent/<id>` 占位），派发时优先推送缓存字节。
 
 ### 合集富化表（资源↔作品多关联 / 文件级映射）
 

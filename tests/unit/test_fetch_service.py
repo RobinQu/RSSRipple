@@ -1043,13 +1043,24 @@ async def test_global_backfill_processes_agent_enabled_channels_only(db_session)
     channels and skips agent-disabled channels."""
     from unittest.mock import MagicMock, patch
 
+    from app.services.manual_task_import import (
+        MANUAL_CHANNEL_ID,
+        MANUAL_CHANNEL_URL,
+    )
+
     ch_on = await _agent_channel(db_session, name="on")
     ch_off = Channel(
         id=_uuid(), name="off", type="rss_feed", url="https://off.example/rss",
         field_mapping=TEST_FIELD_MAPPING, metadata_agent_enabled=False, status="active",
     )
     db_session.add(ch_off)
-    for ch, n in ((ch_on, 3), (ch_off, 2)):
+    manual = Channel(
+        id=MANUAL_CHANNEL_ID, name="Manual Imports", type="rss_feed",
+        url=MANUAL_CHANNEL_URL, field_mapping=TEST_FIELD_MAPPING,
+        metadata_agent_enabled=True, status="inactive",
+    )
+    db_session.add(manual)
+    for ch, n in ((ch_on, 3), (ch_off, 2), (manual, 2)):
         for i in range(n):
             db_session.add(FileResource(
                 id=_uuid(), channel_id=ch.id, guid=f"{ch.name}-{i}",
@@ -1067,13 +1078,14 @@ async def test_global_backfill_processes_agent_enabled_channels_only(db_session)
     with patch("app.services.metadata_agent.get_agent", return_value=mock_agent):
         count = await fs.backfill_unmatched_resources_global(db_session, limit=10)
 
-    assert count == 3  # only the 3 agent-enabled resources
+    assert count == 3  # only the 3 agent-enabled subscription resources
     assert all(cid == ch_on.id for cid in seen)
     from sqlalchemy import select
-    off_rows = (await db_session.execute(
-        select(FileResource).where(FileResource.channel_id == ch_off.id)
+    manual_rows = (await db_session.execute(
+        select(FileResource).where(FileResource.channel_id == manual.id)
     )).scalars().all()
-    assert all(r.metadata_attempts == 0 for r in off_rows)
+    assert manual_rows
+    assert all(r.metadata_attempts == 0 for r in manual_rows)
 
 
 async def test_global_backfill_reprocesses_linked_resources_with_missing_fields(db_session):

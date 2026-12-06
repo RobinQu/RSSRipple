@@ -703,6 +703,14 @@ async def reconcile_resource(
         await dispatch_pending_publications()
     except Exception:  # noqa: BLE001 - committed publications retain the wakeup
         logger.warning("[listing] publication dispatch failed for %s", resource_id, exc_info=True)
+    # A late listing (magnet resolution / retry) can arrive after the download
+    # completed and its notification snapshot was frozen. Refresh that snapshot
+    # so a pending/failed organize plan is rebuilt with the new assignments.
+    from app.services.resource_organize_refresh import (
+        enqueue_resource_organize_refresh,
+    )
+
+    await enqueue_resource_organize_refresh(resource_id)
     return listing
 
 

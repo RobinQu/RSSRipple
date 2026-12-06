@@ -691,10 +691,13 @@
     "importEmpty": "请上传种子文件或粘贴至少一个磁力链接",
     "importTooMany": "单次最多添加 {{max}} 个任务",
     "importSuccess": "已创建 {{n}} 个下载任务",
+    "importSuccessWithMetadata": "已创建 {{n}} 个下载任务，后台元数据解析已开始",
     "importFailed": "创建下载任务失败",
     "importPartialTitle": "部分任务未创建",
     "importPartialSummary": "成功创建 {{created}} 个，失败 {{failed}} 个：",
     "importSubmitting": "正在创建 {{n}} 个下载任务…",
+    "importParseMetadata": "自动解析元数据并关联作品",
+    "importParseMetadataExtra": "创建后立即在后台执行元数据匹配、作品关联与文件关联解析；失败不阻断下载，可稍后在「手动导入」频道人工修正。",
     "importReadFailed": "读取文件失败：{{name}}",
     "importFileTooLarge": "文件过大（最大 20MB）：{{name}}"
   },

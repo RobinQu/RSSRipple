@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 TEST_FIELD_MAPPING = {
     "list_locator": {"source": "entries"},
     "field_mappings": {"torrent_url": {"source": "link"}},
@@ -641,6 +643,12 @@ class TestDownloaderTaskEffectiveStatus:
 
 
 class TestManualTaskImport:
+    @pytest.fixture(autouse=True)
+    def _request_database(self, db_session_factory, monkeypatch):
+        # Import wakes a durable reparse request after commit; its delivery
+        # bookkeeping opens the global committer/session factory.
+        monkeypatch.setattr("app.database.async_session_factory", db_session_factory)
+
     async def _mock_downloader(self, client, keep_seeding=False):
         res = await client.post("/api/v1/downloaders", json={
             "name": "Mock import target",
@@ -664,8 +672,8 @@ class TestManualTaskImport:
             }
         })
 
-    async def test_import_magnets_creates_tasks_and_hides_internal_channel(
-        self, client, sample_channel
+    async def test_import_magnets_creates_tasks_and_visible_internal_channel(
+        self, client, sample_channel, db_session_factory
     ):
         dl = await self._mock_downloader(client)
         links = [
@@ -684,6 +692,7 @@ class TestManualTaskImport:
             "Example.Show.S01E01", "Magnet bbbbbbbbbbbb",
         }
         assert all(item["status"] == "downloading" for item in data["created"])
+        assert all(item["metadata_queued"] is True for item in data["created"])
 
         tasks = await client.get(f"/api/v1/downloaders/{dl['id']}/tasks")
         assert tasks.json()["meta"]["total"] == 2
@@ -691,6 +700,18 @@ class TestManualTaskImport:
         assert all(task["keep_seeding"] is True for task in tasks.json()["data"])
         assert all(task["file_resource"]["torrent_url"].startswith("magnet:")
                    for task in tasks.json()["data"])
+
+        from sqlalchemy import select
+
+        from app.models.resource_reparse_request import ResourceReparseRequest
+
+        async with db_session_factory() as session:
+            requests = (await session.execute(
+                select(ResourceReparseRequest)
+            )).scalars().all()
+        assert {request.resource_id for request in requests} == {
+            item["resource_id"] for item in data["created"]
+        }
 
         # A second import reuses the existing internal channel.
         again = await client.post(
@@ -702,8 +723,142 @@ class TestManualTaskImport:
 
         channels = await client.get("/api/v1/channels")
         assert channels.status_code == 200
-        assert channels.json()["meta"]["total"] == 1
-        assert [item["id"] for item in channels.json()["data"]] == [sample_channel.id]
+        assert channels.json()["meta"]["total"] == 2
+        manual = next(
+            item for item in channels.json()["data"]
+            if item["url"] == "manual://downloads"
+        )
+        assert manual["name"] == "Manual Imports"
+        assert manual["status"] == "inactive"
+        assert manual["metadata_agent_enabled"] is True
+        assert {item["id"] for item in channels.json()["data"]} == {
+            sample_channel.id, manual["id"],
+        }
+
+        # The visible internal channel is protected from feed lifecycle actions,
+        # but its metadata configuration remains editable.
+        resumed = await client.post(f"/api/v1/channels/{manual['id']}/resume")
+        assert resumed.status_code == 409
+        deleted = await client.delete(f"/api/v1/channels/{manual['id']}")
+        assert deleted.status_code == 409
+        activated = await client.put(
+            f"/api/v1/channels/{manual['id']}", json={"status": "active"}
+        )
+        assert activated.status_code == 422
+        edited = await client.put(
+            f"/api/v1/channels/{manual['id']}", json={"metadata_source": "tmdb"}
+        )
+        assert edited.status_code == 200
+        assert edited.json()["data"]["metadata_source"] == "tmdb"
+
+    async def test_import_can_skip_metadata_parsing(
+        self, client, sample_channel, db_session_factory
+    ):
+        dl = await self._mock_downloader(client)
+        res = await client.post(
+            f"/api/v1/downloaders/{dl['id']}/tasks/import",
+            json={
+                "magnet_links": ["magnet:?xt=urn:btih:" + "f" * 40],
+                "parse_metadata": False,
+            },
+        )
+        assert res.status_code == 201
+        created = res.json()["data"]["created"]
+        assert len(created) == 1
+        assert created[0]["metadata_queued"] is False
+
+        from sqlalchemy import func, select
+
+        from app.models.resource_reparse_request import ResourceReparseRequest
+
+        async with db_session_factory() as session:
+            count = await session.scalar(
+                select(func.count()).select_from(ResourceReparseRequest)
+            )
+        assert count == 0
+
+    async def test_imported_torrent_runs_metadata_and_binds_assignments(
+        self,
+        client,
+        db_session_factory,
+        tmp_path,
+        monkeypatch,
+        sample_series,
+    ):
+        import base64
+
+        from sqlalchemy import select
+
+        from app.config import settings
+        from app.job_handlers import _handle_reprocess_resource_metadata
+        from app.models.file_resource import FileResource
+        from app.models.resource_file_assignment import ResourceFileAssignment
+        from app.models.resource_reparse_request import ResourceReparseRequest
+        from app.utils.time import utcnow
+
+        monkeypatch.setattr(settings, "torrent_cache_dir", str(tmp_path))
+        monkeypatch.setattr("app.job_handlers._refresh_runtime_config", AsyncMock())
+        refresh = AsyncMock(return_value=True)
+        monkeypatch.setattr(
+            "app.services.resource_organize_refresh.enqueue_resource_organize_refresh",
+            refresh,
+        )
+
+        dl = await self._mock_downloader(client)
+        raw = self._torrent_bytes("Upload.Show.S01E01.mkv")
+        res = await client.post(
+            f"/api/v1/downloaders/{dl['id']}/tasks/import",
+            json={"torrents": [{
+                "filename": "show.torrent",
+                "content_base64": base64.b64encode(raw).decode(),
+            }]},
+        )
+        assert res.status_code == 201
+        resource_id = res.json()["data"]["created"][0]["resource_id"]
+
+        async with db_session_factory() as session:
+            request = await session.scalar(
+                select(ResourceReparseRequest).where(
+                    ResourceReparseRequest.resource_id == resource_id
+                )
+            )
+            channel_id = (
+                await session.get(FileResource, resource_id)
+            ).channel_id
+        assert request is not None
+
+        class FakeAgent:
+            async def process(self, resource, channel, db, force_refresh=False):
+                resource.series_id = sample_series.id
+                resource.season = 1
+                resource.episode = 1
+                resource.episode_confidence = "raw"
+                resource.metadata_matched_at = utcnow()
+
+        monkeypatch.setattr(
+            "app.services.metadata_agent.get_agent", lambda: FakeAgent()
+        )
+        result = await _handle_reprocess_resource_metadata({
+            "request_id": request.id,
+            "resource_id": resource_id,
+            "channel_id": channel_id,
+        })
+        assert result == {"status": "done"}
+
+        async with db_session_factory() as session:
+            resource = await session.get(FileResource, resource_id)
+            assignments = (await session.execute(
+                select(ResourceFileAssignment).where(
+                    ResourceFileAssignment.resource_id == resource_id
+                )
+            )).scalars().all()
+        assert resource.series_id == sample_series.id
+        assert len(assignments) == 1
+        assert assignments[0].file_role == "episode"
+        assert assignments[0].series_id == sample_series.id
+        assert assignments[0].season == 1
+        assert assignments[0].episode_start == 1
+        refresh.assert_awaited_once_with(resource_id)
 
     async def test_import_torrent_upload_caches_bytes(
         self, client, db_session_factory, tmp_path, monkeypatch

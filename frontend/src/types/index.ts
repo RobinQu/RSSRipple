@@ -873,6 +873,7 @@ export interface ManualTaskImportCreated {
   resource_id: string;
   title: string;
   status: TaskStatus;
+  metadata_queued: boolean;
 }
 
 export interface ManualTaskImportFailure {

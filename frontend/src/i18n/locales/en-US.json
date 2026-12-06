@@ -691,10 +691,13 @@
     "importEmpty": "Upload a torrent file or paste at least one magnet link",
     "importTooMany": "At most {{max}} tasks can be added at once",
     "importSuccess": "Created {{n}} download task(s)",
+    "importSuccessWithMetadata": "Created {{n}} download task(s); background metadata parsing started",
     "importFailed": "Failed to create download tasks",
     "importPartialTitle": "Some tasks were not created",
     "importPartialSummary": "Created {{created}}, failed {{failed}}:",
     "importSubmitting": "Creating {{n}} download task(s)…",
+    "importParseMetadata": "Parse metadata and link works automatically",
+    "importParseMetadataExtra": "Run metadata matching, work linking and file-association parsing in the background right after creation. Failures never block downloads; fix them later in the “Manual Imports” channel.",
     "importReadFailed": "Failed to read file: {{name}}",
     "importFileTooLarge": "File is too large (max 20MB): {{name}}"
   },

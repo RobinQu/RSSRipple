@@ -262,6 +262,30 @@ async def test_reconcile_publishes_commits_then_dispatches(
     assert observed == [(True, True), (True, True)]
 
 
+async def test_reconcile_enqueues_organize_refresh(
+    db_session, sample_channel, monkeypatch
+):
+    resource = await _resource(db_session, sample_channel.id)
+    await publish_resource(db_session, resource.id, kind="created")
+    await db_session.commit()
+    refresh = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        "app.services.resource_organize_refresh.enqueue_resource_organize_refresh",
+        refresh,
+    )
+    monkeypatch.setattr(
+        "app.services.publication_dispatch.dispatch_pending_publications",
+        AsyncMock(),
+    )
+
+    result = await listing_service.reconcile_resource(
+        resource.id, files=[{"name": "Show.S01E01.mkv", "size": 100 * 1024 * 1024}]
+    )
+
+    assert result.error is None
+    refresh.assert_awaited_once_with(resource.id)
+
+
 async def test_reconcile_writes_scope_and_converges_graph(db_session, sample_channel, monkeypatch):
     resource = await _resource(db_session, sample_channel.id)
     await publish_resource(db_session, resource.id, kind="created")

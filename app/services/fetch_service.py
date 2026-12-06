@@ -719,8 +719,12 @@ async def backfill_unmatched_resources_global(db: AsyncSession, limit: int = MAX
     Unmatched resources still require an enabled metadata agent. Linked
     resources with an incomplete Channel contract are also considered so
     torrent enrichment and release-field write-back can finish without
-    requiring a manual re-fetch.
+    requiring a manual re-fetch. The internal manual-import channel is excluded:
+    its resources are parsed by their one-shot import reparse request, and
+    must not consume the global LLM backfill budget indefinitely.
     """
+    from app.services.manual_task_import import MANUAL_CHANNEL_URL
+
     now = utcnow()
     has_work = or_(
         FileResource.series_id.isnot(None),
@@ -742,7 +746,10 @@ async def backfill_unmatched_resources_global(db: AsyncSession, limit: int = MAX
             selectinload(FileResource.collection),
             selectinload(FileResource.work_links),
         )
-        .where(or_(Channel.metadata_agent_enabled.is_(True), has_work))
+        .where(
+            Channel.url != MANUAL_CHANNEL_URL,
+            or_(Channel.metadata_agent_enabled.is_(True), has_work),
+        )
         .order_by(
             has_work.asc(),
             FileResource.last_metadata_attempt_at.asc().nullsfirst(),

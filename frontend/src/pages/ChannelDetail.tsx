@@ -41,6 +41,7 @@ import {
   Segmented,
 } from 'antd';
 import { channelsApi } from '../api/channels';
+import { isManualImportChannel } from '../constants/channels';
 import StatusBadge from '../components/StatusBadge';
 import ResourceDetailDrawer from '../components/ResourceDetailDrawer';
 import ResourceFilesDrawer from '../components/ResourceFilesDrawer';
@@ -414,6 +415,7 @@ export default function ChannelDetail() {
   };
 
   const isPaused = channel?.status === 'inactive';
+  const isManual = channel ? isManualImportChannel(channel) : false;
 
   const handleTogglePause = () => {
     if (!id || !channel) return;
@@ -539,21 +541,25 @@ export default function ChannelDetail() {
           </div>
         </Space>
         <Space>
-          <Button
-            icon={<RefreshCw size={14} />}
-            onClick={handleFetch}
-            disabled={isFetching || isPaused}
-            loading={isFetching}
-            title={isPaused ? t('channels.fetchPausedTip') : undefined}
-          >
-            {isFetching ? t('channels.fetching') : t('channels.fetchNow')}
-          </Button>
-          <Button
-            icon={isPaused ? <Play size={14} /> : <Pause size={14} />}
-            onClick={handleTogglePause}
-          >
-            {t(isPaused ? 'channels.resume' : 'channels.pause')}
-          </Button>
+          {!isManual && (
+            <>
+              <Button
+                icon={<RefreshCw size={14} />}
+                onClick={handleFetch}
+                disabled={isFetching || isPaused}
+                loading={isFetching}
+                title={isPaused ? t('channels.fetchPausedTip') : undefined}
+              >
+                {isFetching ? t('channels.fetching') : t('channels.fetchNow')}
+              </Button>
+              <Button
+                icon={isPaused ? <Play size={14} /> : <Pause size={14} />}
+                onClick={handleTogglePause}
+              >
+                {t(isPaused ? 'channels.resume' : 'channels.pause')}
+              </Button>
+            </>
+          )}
           <Button icon={<Pencil size={14} />} onClick={() => navigate(`/channels/${id}/edit`)}>
             {t('common.edit')}
           </Button>

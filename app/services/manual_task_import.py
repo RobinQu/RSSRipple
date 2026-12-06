@@ -80,6 +80,7 @@ class CreatedImport:
     resource_id: str
     title: str
     status: str
+    metadata_queued: bool = False
 
 
 def _text(value: object) -> str | None:
@@ -203,11 +204,15 @@ async def ensure_manual_channel(db: AsyncSession) -> Channel:
     """Return the internal manual-import channel, creating it on first use."""
     channel = await db.get(Channel, MANUAL_CHANNEL_ID)
     if channel is not None:
+        if not channel.metadata_agent_enabled:
+            channel.metadata_agent_enabled = True
         return channel
     channel = (
         await db.execute(select(Channel).where(Channel.url == MANUAL_CHANNEL_URL))
     ).scalar_one_or_none()
     if channel is not None:
+        if not channel.metadata_agent_enabled:
+            channel.metadata_agent_enabled = True
         return channel
     channel = Channel(
         id=MANUAL_CHANNEL_ID,
@@ -217,7 +222,7 @@ async def ensure_manual_channel(db: AsyncSession) -> Channel:
         fetch_interval=86400,
         status="inactive",
         field_mapping={"list_locator": {"source": "entries"}, "field_mappings": {}},
-        metadata_agent_enabled=False,
+        metadata_agent_enabled=True,
         auto_cleanup_unresolved_enabled=False,
         metadata_refresh_enabled=False,
         default_is_anime=False,
@@ -287,13 +292,19 @@ async def import_manual_tasks(
     entries: list[PreparedImport],
     *,
     keep_seeding: bool | None,
+    parse_metadata: bool,
 ) -> list[CreatedImport]:
     """Create one resource + download task per prepared entry.
 
     Items are committed one by one so a later failure cannot roll back tasks
-    whose torrents were already accepted by the downloader.
+    whose torrents were already accepted by the downloader. When
+    ``parse_metadata`` is enabled, each resource also gets a durable reparse
+    request (woken after commit) so the worker runs the normal metadata /
+    work-link / file-assignment pipeline before the download is organized.
     """
     from app.services.agent_service import create_and_submit_task
+    from app.services.resource_publication import publish_resource
+    from app.services.resource_reparse_requests import create_request, wake_request
 
     channel = await ensure_manual_channel(db)
     created: list[CreatedImport] = []
@@ -307,13 +318,28 @@ async def import_manual_tasks(
             download_dir=downloader.download_dir,
             keep_seeding=keep_seeding,
         )
+        # The metadata pipeline publishes a ``metadata`` event and requires the
+        # initial ``created`` publication. create_and_submit_task flushed the
+        # resource, so this INSERT/counter allocation is safe here (no RPC is
+        # running anymore).
+        await publish_resource(db, resource.id, kind="created")
+        request = (
+            await create_request(db, resource.id, channel.id)
+            if parse_metadata
+            else None
+        )
         await db.commit()
+        if request is not None:
+            # Delivery failures are persisted on the request and retried by the
+            # periodic reparse dispatcher; task creation must still succeed.
+            await wake_request(request)
         created.append(
             CreatedImport(
                 task_id=task.id,
                 resource_id=resource.id,
                 title=entry.title,
                 status=task.status,
+                metadata_queued=request is not None,
             )
         )
     return created

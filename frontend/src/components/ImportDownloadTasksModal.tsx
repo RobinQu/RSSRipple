@@ -55,6 +55,7 @@ export default function ImportDownloadTasksModal({
   const [fileList, setFileList] = useState<UploadFile[]>([]);
   const [magnetText, setMagnetText] = useState('');
   const [keepSeeding, setKeepSeeding] = useState(downloader.keep_seeding);
+  const [parseMetadata, setParseMetadata] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -62,6 +63,7 @@ export default function ImportDownloadTasksModal({
     setFileList([]);
     setMagnetText('');
     setKeepSeeding(downloader.keep_seeding);
+    setParseMetadata(true);
     setSubmitting(false);
   }, [open, downloader.id, downloader.keep_seeding]);
 
@@ -108,16 +110,25 @@ export default function ImportDownloadTasksModal({
         magnet_links: magnetLinks,
         torrents: torrents.length > 0 ? torrents : undefined,
         keep_seeding: keepSeeding,
+        parse_metadata: parseMetadata,
       });
       if (!res.success) {
         message.error(res.error?.message || t('downloaders.importFailed'));
         return;
       }
       const { created, failed } = res.data;
+      const metadataQueued = created.some((item) => item.metadata_queued);
       onCreated(created.length);
       onClose();
       if (failed.length === 0) {
-        message.success(t('downloaders.importSuccess', { n: created.length }));
+        message.success(
+          t(
+            metadataQueued
+              ? 'downloaders.importSuccessWithMetadata'
+              : 'downloaders.importSuccess',
+            { n: created.length },
+          ),
+        );
         return;
       }
       modal.warning({
@@ -193,6 +204,18 @@ export default function ImportDownloadTasksModal({
             rows={5}
             style={{ fontFamily: 'monospace' }}
           />
+        </div>
+
+        <div>
+          <Space size={8}>
+            <Switch checked={parseMetadata} onChange={setParseMetadata} />
+            <Text>{t('downloaders.importParseMetadata')}</Text>
+          </Space>
+          <div>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              {t('downloaders.importParseMetadataExtra')}
+            </Text>
+          </div>
         </div>
 
         <div>

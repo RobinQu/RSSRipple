@@ -9,6 +9,7 @@ import { channelsApi } from '../api/channels';
 import StatusBadge from '../components/StatusBadge';
 import { timeAgo } from '../utils/format';
 import { withMobileLabels } from '../utils/table';
+import { isManualImportChannel } from '../constants/channels';
 import type { Channel } from '../types';
 
 const { Title } = Typography;
@@ -176,35 +177,42 @@ export default function Channels() {
       render: (_, record) => {
         const isFetching = fetchingIds.has(record.id);
         const isPaused = record.status === 'inactive';
+        const isManual = isManualImportChannel(record);
         return (
           <Space size={4}>
-            <Button aria-label={t('channels.fetchNow')}
-              type="text"
-              size="small"
-              disabled={isFetching || isPaused}
-              icon={isFetching ? <Spin size="small" /> : <RefreshCw size={14} />}
-              onClick={() => handleFetch(record.id)}
-              title={isPaused ? t('channels.fetchPausedTip') : t('channels.fetchNow')}
-            />
-            <Button
-              aria-label={t(isPaused ? 'channels.resume' : 'channels.pause')}
-              type="text"
-              size="small"
-              icon={isPaused ? <Play size={14} /> : <Pause size={14} />}
-              onClick={() => handleTogglePause(record)}
-              title={t(isPaused ? 'channels.resume' : 'channels.pause')}
-            />
+            {!isManual && (
+              <>
+                <Button aria-label={t('channels.fetchNow')}
+                  type="text"
+                  size="small"
+                  disabled={isFetching || isPaused}
+                  icon={isFetching ? <Spin size="small" /> : <RefreshCw size={14} />}
+                  onClick={() => handleFetch(record.id)}
+                  title={isPaused ? t('channels.fetchPausedTip') : t('channels.fetchNow')}
+                />
+                <Button
+                  aria-label={t(isPaused ? 'channels.resume' : 'channels.pause')}
+                  type="text"
+                  size="small"
+                  icon={isPaused ? <Play size={14} /> : <Pause size={14} />}
+                  onClick={() => handleTogglePause(record)}
+                  title={t(isPaused ? 'channels.resume' : 'channels.pause')}
+                />
+              </>
+            )}
             <Link to={`/channels/${record.id}/edit`}>
               <Button aria-label={t('common.edit')} type="text" size="small" icon={<Edit size={14} />} title={t('common.edit')} />
             </Link>
-            <Button aria-label={t('common.delete')}
-              type="text"
-              size="small"
-              danger
-              icon={<Trash2 size={14} />}
-              onClick={() => handleDelete(record.id)}
-              title={t('common.delete')}
-            />
+            {!isManual && (
+              <Button aria-label={t('common.delete')}
+                type="text"
+                size="small"
+                danger
+                icon={<Trash2 size={14} />}
+                onClick={() => handleDelete(record.id)}
+                title={t('common.delete')}
+              />
+            )}
           </Space>
         );
       },

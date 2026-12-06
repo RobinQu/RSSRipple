@@ -59,6 +59,7 @@ export const downloadersApi = {
       magnet_links?: string[];
       torrents?: { filename?: string; content_base64: string }[];
       keep_seeding?: boolean | null;
+      parse_metadata?: boolean;
     },
   ) => api.post<ManualTaskImportResult>(`/downloaders/${id}/tasks/import`, body),
 };

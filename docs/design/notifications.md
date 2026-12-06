@@ -174,7 +174,7 @@ pending --(2xx / mock)--> done
 
 通知快照包含版本化 `file_associations={version,status,items}`。每个 item 冻结 `file_path/file_size/file_role/attached_to_path/work_type/work_id/season/episode_start/episode_end/source`；`file_role ∈ episode|subtitle|extra|excluded`，历史空角色按 episode 解读。只有 episode 是主视频并参与作品/季/集覆盖；extra 与 excluded 可空作品且不成为主视频，excluded 即使为常规视频也从预期正片覆盖中排除。字幕可在快照构建时从唯一同名/同作品正片继承作品并补 `attached_to_path`，但不得猜测歧义目标。`complete` 要求全部 episode 已绑作品、清单内预期正片均已覆盖，且全部 subtitle 都有唯一、同作品、已绑作品的 episode attachment；未绑 extra/excluded 不妨碍 complete，未解析字幕使状态为 partial。`partial`/`unavailable` 禁止隐式猜测；字段完全不存在才代表历史快照，可走统一确定性分析回退。`works` 以 `series|movie:<UUID>` 为键冻结所有关联作品的完整命名/分类/季集元数据，旧的单数 `work` 保留兼容单作品消费者。
 
-内置 organize 直接消费这份角色图：显式 `attached_to_path` 让字幕跟随目标正片的作品、季集、标题与文件名 stem；目标缺失、跨作品或不唯一时保留原文件（keep），不改走另一正片。extra/excluded 保持非正片并默认 keep。生成通知前若抓取期未建立关联（典型为 magnet），通过共享清单解析器取得当前任务的 cache/下载器清单，运行同一确定性分析并持久化；人工修改关联后入队资源级刷新任务，重建对应通知以及 pending/failed organize 计划，done/running/cancelled 不变。
+内置 organize 直接消费这份角色图：显式 `attached_to_path` 让字幕跟随目标正片的作品、季集、标题与文件名 stem；目标缺失、跨作品或不唯一时保留原文件（keep），不改走另一正片。extra/excluded 保持非正片并默认 keep。生成通知前若抓取期未建立关联（典型为 magnet），通过共享清单解析器取得当前任务的 cache/下载器清单，运行同一确定性分析并持久化；人工修改关联、后台 metadata 重解析终态或迟到的 listing reconcile 成功后，均入队资源级刷新任务，重建对应通知以及 pending/failed organize 计划，done/running/cancelled 不变。
 2. **fan-out（`ensure_deliveries`）**：为"通知 × 其 Agent 每个启用 webhook"补建缺失的 `pending` delivery（`next_attempt_at=now`）。幂等（`(notification_id, webhook_id)` 唯一约束 + SAVEPOINT 吸收竞争）；新注册/重新启用的 webhook 在下一次运行（或注册时立即，见下）收到全部积压。
 3. **投递（`deliver_due_deliveries`）**：捞取全部到期 `pending` delivery（每 tick 上限 50 条，`created_at` 升序），并发投递（`Semaphore(10)` 上限）。
 
