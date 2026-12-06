@@ -30,7 +30,6 @@ from app.models.file_resource import FileResource
 from app.models.resource_file_assignment import ResourceFileAssignment
 from app.models.series import TVSeries
 from app.services.metadata_episode_reconcile import (
-    is_unsplit_legacy_series,
     locate_absolute_episode,
     work_verified_season,
 )
@@ -84,19 +83,6 @@ def _work_titles(work: TVSeries | None) -> list[str]:
         getattr(work, "title_en", None),
         getattr(work, "original_title", None),
         *(getattr(work, "aliases", None) or []),
-    )
-    return [text for value in values if (text := _text(value))]
-
-
-def _entity_titles(entity: dict | None) -> list[str]:
-    if not isinstance(entity, dict):
-        return []
-    values = (
-        entity.get("title_cn"),
-        entity.get("title_en"),
-        entity.get("original_title"),
-        *(entity.get("alt_titles") or []),
-        *(entity.get("aliases") or []),
     )
     return [text for value in values if (text := _text(value))]
 
@@ -159,21 +145,6 @@ def _supported_seasons(
     return supported
 
 
-def _is_post_split_work(work: TVSeries | None) -> bool:
-    """A real per-season row (not a legacy unsplit series row)."""
-    if work is None or is_unsplit_legacy_series(work):
-        return False
-    count = getattr(work, "number_of_episodes", None)
-    return bool(
-        getattr(work, "collection_id", None)
-        and isinstance(count, int)
-        and not isinstance(count, bool)
-        and count > 0
-        and not getattr(work, "seasons", None)
-        and getattr(work, "number_of_seasons", None) is None
-    )
-
-
 def _season_count(work: TVSeries) -> int | None:
     count = getattr(work, "number_of_episodes", None)
     if isinstance(count, int) and not isinstance(count, bool) and count > 0:
@@ -230,6 +201,15 @@ def collection_season_decision(
             "ambiguous",
             f"explicit season {target} has no unique collection member",
         )
+
+    entity_seasons = _entity_seasons(entity)
+    if len(entity_seasons) == 1:
+        target = next(iter(entity_seasons))
+        matches = [m for m in seasons if m.season_number == target]
+        if len(matches) == 1:
+            return SeasonDecision(
+                target, "external", "metadata source season list", matches[0]
+            )
 
     if len(seasons) == 1:
         member = seasons[0]
@@ -444,7 +424,7 @@ async def try_assign_collection_season(
         resource.episode = decision.episode
     if getattr(resource, "episode_confidence", None) != "manual":
         resource.episode_confidence = (
-            "raw" if decision.confidence in ("explicit", "work_identity", "collection_single")
+            "raw" if decision.confidence in ("explicit", "work_identity", "collection_single", "external")
             else "reconciled"
         )
     return True

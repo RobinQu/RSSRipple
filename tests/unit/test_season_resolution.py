@@ -235,3 +235,67 @@ class TestDbSeasonDecision:
         )
         assert decision.season == 1
         assert decision.confidence == "collection_single"
+
+
+class TestAdditionalSeasonEvidence:
+    def test_file_path_season_marker(self):
+        decision = collection_season_decision(
+            _resource(title_raw="Show - 01"),
+            [_member(1), _member(2)],
+            file_paths=["Show/Season 2/Show - 01.mkv"],
+        )
+        assert decision.season == 2
+        assert decision.confidence == "explicit"
+
+    def test_external_season_list(self):
+        decision = collection_season_decision(
+            _resource(title_raw="Show - 01", episode=5),
+            [_member(1), _member(2)],
+            entity={"seasons": [{"season_number": 2, "episode_count": 12}]},
+        )
+        assert decision.season == 2
+        assert decision.confidence == "external"
+
+    def test_absolute_episode_is_located(self):
+        decision = collection_season_decision(
+            _resource(episode=None, absolute_episode=15),
+            [_member(1), _member(2)],
+        )
+        assert decision.season == 2
+        assert decision.episode == 3
+        assert decision.confidence == "absolute_episode"
+
+    def test_multi_member_high_season_is_not_suspect(self):
+        decision = collection_season_decision(
+            _resource(episode=5),
+            [_member(1), _member(9, episodes=11)],
+        )
+        # The episode fits both members, so the result stays ambiguous; the
+        # high season itself is not marked suspect just because it is high.
+        assert decision.season is None
+        assert decision.confidence == "ambiguous"
+
+    async def test_work_identity_without_collection(self):
+        work = TVSeries(
+            id="work-1",
+            title_cn="Show",
+            season_number=3,
+            number_of_episodes=12,
+            external_id="tmdb:1#s3",
+        )
+        resource = _resource(series_id=work.id, collection_id=None, season=None)
+        decision = await resolve_linked_series_season(None, resource, work)
+        assert decision.season == 3
+        assert decision.confidence == "work_identity"
+
+    async def test_existing_season_fast_path(self):
+        work = TVSeries(
+            id="work-1",
+            title_cn="Show",
+            season_number=1,
+            number_of_episodes=12,
+        )
+        resource = _resource(season=2, collection_id=None)
+        decision = await resolve_linked_series_season(None, resource, work)
+        assert decision.season == 2
+        assert decision.confidence == "existing"

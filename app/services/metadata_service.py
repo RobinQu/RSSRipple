@@ -2395,7 +2395,7 @@ async def reconcile_linked_series_resource(
                 resource.episode_confidence = (
                     "raw"
                     if decision.confidence
-                    in ("explicit", "work_identity", "collection_single")
+                    in ("explicit", "work_identity", "collection_single", "external")
                     else "reconciled"
                 )
     from app.services.episode_history import (
