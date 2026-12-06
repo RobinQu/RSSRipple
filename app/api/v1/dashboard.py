@@ -3,7 +3,7 @@
 import asyncio
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func, not_, or_, select
+from sqlalchemy import String, and_, cast, false, func, not_, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, raiseload, selectinload
 
@@ -22,12 +22,23 @@ from app.models.organize_plan import OrganizePlan
 from app.models.pending_decision import PendingDecision
 from app.models.resource_work_link import ResourceWorkLink
 from app.models.series import TVSeries
+from app.models.work_collection import WorkCollection
 from app.schemas.common import success_response
 from app.schemas.dashboard import DashboardTodoIgnoreRequest
 from app.schemas.file_resource import FileResourceResponse
 from app.services.decision_service import maybe_reset_agent_run_status
 from app.services.decision_store import decision_reason_payload
-from app.services.required_fields import ordered_work_links
+from app.services.required_fields import (
+    AUDIO,
+    FRANCHISE,
+    MOVIE,
+    TV_MULTI_SEASON,
+    TV_SEASON_BATCH,
+    TV_SINGLE,
+    applicable_required_fields,
+    normalize_required_fields,
+    ordered_work_links,
+)
 from app.services.resource_confirmation import (
     LEGACY_CONFIRMATION_REASON_PREFIXES,
     ResourceConfirmation,
@@ -37,7 +48,341 @@ from app.utils.time import utcnow
 
 router = APIRouter()
 
-_CONFIRMATION_SCAN_BATCH_SIZE = 200
+_CONFIRMATION_SCAN_BATCH_SIZE = 500
+_CONFIRMATION_SHAPES = (
+    TV_SINGLE, TV_SEASON_BATCH, TV_MULTI_SEASON, MOVIE, AUDIO, FRANCHISE,
+)
+_CONFIRMATION_WORK_FIELDS = frozenset(
+    {"year", "is_anime", "rating", "genre", "collection"}
+)
+
+
+def _blank(column):
+    return or_(column.is_(None), func.trim(cast(column, String)) == "")
+
+
+def _json_empty(column):
+    # ``json_column`` is TEXT on Turso and JSONB on PostgreSQL; both cast to
+    # the canonical empty array / null text.
+    return or_(column.is_(None), cast(column, String).in_(("[]", "null")))
+
+
+def _blank_collection_ids():
+    return select(WorkCollection.id).where(and_(
+        _blank(WorkCollection.title_cn),
+        _blank(WorkCollection.title_en),
+    ))
+
+
+def _resource_collection_missing():
+    return or_(
+        FileResource.collection_id.is_(None),
+        FileResource.collection_id.in_(_blank_collection_ids()),
+    )
+
+
+def _series_work_missing(key: str):
+    if key == "year":
+        return TVSeries.start_date.is_(None)
+    if key == "rating":
+        return TVSeries.rating.is_(None)
+    if key == "is_anime":
+        return TVSeries.is_anime.is_(None)
+    if key == "genre":
+        return _json_empty(TVSeries.genre)
+    if key == "collection":
+        return or_(
+            TVSeries.collection_id.is_(None),
+            TVSeries.collection_id.in_(_blank_collection_ids()),
+        )
+    return true()
+
+
+def _movie_work_missing(key: str):
+    if key == "year":
+        return Movie.release_date.is_(None)
+    if key == "rating":
+        return Movie.rating.is_(None)
+    if key == "is_anime":
+        return Movie.is_anime.is_(None)
+    if key == "genre":
+        return _json_empty(Movie.genre)
+    if key == "collection":
+        return or_(
+            Movie.collection_id.is_(None),
+            Movie.collection_id.in_(_blank_collection_ids()),
+        )
+    return true()
+
+
+def _required_field_missing(key: str, shape: str):
+    """Conservative resource-local SQL predicate: true when ``key`` may be empty.
+
+    Work-level keys are handled separately by driving the candidate scan from
+    the work tables; every possible confirmation must satisfy at least one
+    predicate here (or one of the non-field/work reasons), and the
+    authoritative policy still runs per candidate afterwards.
+    """
+    if key in ("content_type", "is_batch"):
+        # ``content_type`` is derived from the work FKs (never empty when a
+        # work exists) and ``is_batch`` is a non-null boolean.
+        return None
+    if key in _CONFIRMATION_WORK_FIELDS:
+        return None
+    if key == "subtitle_group":
+        # Legacy scalar + canonical list are coalesced by the policy; flagging
+        # either empty side is a safe superset.
+        return or_(_json_empty(FileResource.subtitle_groups), _blank(FileResource.subtitle_group))
+    if key == "subtitle_langs":
+        return _json_empty(FileResource.subtitle_langs)
+    if key in ("season", "episode", "episode_start", "episode_end"):
+        return getattr(FileResource, key).is_(None)
+    if key == "file_size":
+        return FileResource.file_size.is_(None)
+    if key == "resource_collection":
+        return _resource_collection_missing()
+    if key in (
+        "search_title", "title_cn", "title_en", "resolution", "source",
+        "video_codec", "audio_codec", "subtitle_type", "container",
+    ):
+        return _blank(getattr(FileResource, key))
+    # Unknown catalog key: hold the row for the authoritative scan.
+    return true()
+
+
+def _shape_predicate(shape: str):
+    """Mirror :func:`resource_shape` for the cheap SQL narrowing."""
+    no_audio = FileResource.audio_work_id.is_(None)
+    not_franchise = FileResource.batch_scope.is_distinct_from("franchise")
+    not_multi = FileResource.batch_scope.is_distinct_from("multi_season")
+    if shape == AUDIO:
+        return FileResource.audio_work_id.isnot(None)
+    if shape == FRANCHISE:
+        return and_(
+            no_audio,
+            or_(
+                FileResource.batch_scope == "franchise",
+                and_(
+                    not_multi,
+                    FileResource.movie_id.is_(None),
+                    FileResource.series_id.is_(None),
+                    FileResource.collection_id.isnot(None),
+                ),
+            ),
+        )
+    if shape == TV_MULTI_SEASON:
+        return and_(no_audio, FileResource.batch_scope == "multi_season")
+    if shape == MOVIE:
+        return and_(no_audio, not_franchise, not_multi, FileResource.movie_id.isnot(None))
+    if shape == TV_SINGLE:
+        return and_(
+            no_audio,
+            not_franchise,
+            not_multi,
+            FileResource.movie_id.is_(None),
+            FileResource.series_id.isnot(None),
+            or_(FileResource.is_batch.is_(False), FileResource.is_batch.is_(None)),
+        )
+    if shape == TV_SEASON_BATCH:
+        return and_(
+            no_audio,
+            not_franchise,
+            not_multi,
+            FileResource.movie_id.is_(None),
+            FileResource.series_id.isnot(None),
+            FileResource.is_batch.is_(True),
+            FileResource.batch_scope == "season",
+        )
+    return false()
+
+
+def _no_work_fk_predicate():
+    return and_(
+        FileResource.series_id.is_(None),
+        FileResource.movie_id.is_(None),
+        FileResource.audio_work_id.is_(None),
+        FileResource.collection_id.is_(None),
+    )
+
+
+def _ambiguous_predicate():
+    return and_(
+        FileResource.episode_confidence == "ambiguous",
+        or_(FileResource.is_batch.is_(False), FileResource.is_batch.is_(None)),
+        FileResource.movie_id.is_(None),
+    )
+
+
+def _batch_coverage_unknown_predicate():
+    # ``inspect_resource_confirmation`` always flags these batch shapes: the
+    # declared coverage is absent regardless of any assignments.
+    return and_(
+        FileResource.is_batch.is_(True),
+        FileResource.series_id.isnot(None),
+        or_(
+            FileResource.batch_scope.is_(None),
+            and_(
+                FileResource.batch_scope == "season",
+                FileResource.season.is_(None),
+            ),
+            and_(
+                FileResource.batch_scope == "multi_season",
+                _json_empty(FileResource.batch_seasons),
+            ),
+        ),
+    )
+
+
+async def _collect_confirmation_candidates(
+    db: AsyncSession, base_filters: tuple,
+) -> dict[str, tuple]:
+    """Return ``{resource_id: (created_at, definitely_needs_confirmation)}``.
+
+    The candidate set must be a superset of the authoritative policy. Local
+    fields are scanned without work joins; work metadata is checked by driving
+    small work-table subqueries into the indexed resource FKs. Rows that are
+    provably confirmations from local evidence are flagged and never hydrated.
+    """
+    channel_rows = (await db.execute(
+        select(Channel.id, Channel.required_metadata_fields)
+    )).all()
+    grouped: dict[tuple[str, ...], list[str]] = {}
+    for channel_id, required_fields in channel_rows:
+        key = tuple(normalize_required_fields(required_fields))
+        grouped.setdefault(key, []).append(channel_id)
+
+    local_by_channel = []
+    work_checks = []
+    for keys, channel_ids in grouped.items():
+        local_shape_clauses = []
+        for shape in _CONFIRMATION_SHAPES:
+            missing_clauses = [
+                clause
+                for clause in (
+                    _required_field_missing(field, shape)
+                    for field in applicable_required_fields(list(keys), shape)
+                )
+                if clause is not None
+            ]
+            if missing_clauses:
+                local_shape_clauses.append(and_(
+                    _shape_predicate(shape),
+                    or_(*missing_clauses),
+                ))
+        if local_shape_clauses:
+            local_by_channel.append(and_(
+                FileResource.channel_id.in_(channel_ids),
+                or_(*local_shape_clauses),
+            ))
+
+        series_fields: set[str] = set()
+        for shape in (TV_SINGLE, TV_SEASON_BATCH, TV_MULTI_SEASON):
+            series_fields.update(
+                field
+                for field in applicable_required_fields(list(keys), shape)
+                if field in _CONFIRMATION_WORK_FIELDS
+            )
+        movie_fields = {
+            field
+            for field in applicable_required_fields(list(keys), MOVIE)
+            if field in _CONFIRMATION_WORK_FIELDS
+        }
+        if series_fields or movie_fields:
+            work_checks.append((channel_ids, series_fields, movie_fields))
+
+    local_possible = [
+        _no_work_fk_predicate(),
+        _ambiguous_predicate(),
+        FileResource.is_batch.is_(True),
+        FileResource.batch_scope == "multi_season",
+    ]
+    if local_by_channel:
+        local_possible.append(or_(*local_by_channel))
+
+    local_rows = (await db.execute(
+        select(
+            FileResource.id,
+            FileResource.created_at,
+            _no_work_fk_predicate().label("no_work_fks"),
+            _ambiguous_predicate().label("ambiguous"),
+            _batch_coverage_unknown_predicate().label("batch_unknown"),
+        )
+        .where(*base_filters, or_(*local_possible))
+        .order_by(FileResource.created_at.desc(), FileResource.id.desc())
+    )).all()
+
+    candidates: dict[str, tuple] = {}
+    no_work_fk_ids = []
+    for resource_id, created_at, no_work_fks, ambiguous, batch_unknown in local_rows:
+        definite = bool(ambiguous or batch_unknown)
+        if no_work_fks and not definite:
+            no_work_fk_ids.append(resource_id)
+        candidates[resource_id] = (created_at, definite)
+
+    if no_work_fk_ids:
+        linked: set[str] = set()
+        for start in range(0, len(no_work_fk_ids), _CONFIRMATION_SCAN_BATCH_SIZE):
+            chunk = no_work_fk_ids[start:start + _CONFIRMATION_SCAN_BATCH_SIZE]
+            linked.update((await db.execute(
+                select(ResourceWorkLink.resource_id)
+                .where(ResourceWorkLink.resource_id.in_(chunk))
+                .distinct()
+            )).scalars().all())
+        for resource_id in no_work_fk_ids:
+            if resource_id not in linked:
+                candidates[resource_id] = (candidates[resource_id][0], True)
+
+    for channel_ids, series_fields, movie_fields in work_checks:
+        if series_fields:
+            missing = or_(*(
+                _series_work_missing(field) for field in sorted(series_fields)
+            ))
+            missing_series = (await db.execute(
+                select(TVSeries.id).where(missing).limit(1)
+            )).scalar_one_or_none()
+            if missing_series is not None:
+                series_shapes = or_(*(
+                    _shape_predicate(shape)
+                    for shape in (TV_SINGLE, TV_SEASON_BATCH, TV_MULTI_SEASON)
+                ))
+                rows = (await db.execute(
+                    select(FileResource.id, FileResource.created_at)
+                    .where(
+                        *base_filters,
+                        FileResource.channel_id.in_(channel_ids),
+                        FileResource.series_id.in_(
+                            select(TVSeries.id).where(missing)
+                        ),
+                        series_shapes,
+                    )
+                )).all()
+                for resource_id, created_at in rows:
+                    # A missing applicable work field is itself a required-field
+                    # confirmation; no relationship hydration is needed.
+                    candidates[resource_id] = (created_at, True)
+        if movie_fields:
+            missing = or_(*(
+                _movie_work_missing(field) for field in sorted(movie_fields)
+            ))
+            missing_movies = (await db.execute(
+                select(Movie.id).where(missing).limit(1)
+            )).scalar_one_or_none()
+            if missing_movies is not None:
+                rows = (await db.execute(
+                    select(FileResource.id, FileResource.created_at)
+                    .where(
+                        *base_filters,
+                        FileResource.channel_id.in_(channel_ids),
+                        FileResource.movie_id.in_(
+                            select(Movie.id).where(missing)
+                        ),
+                        _shape_predicate(MOVIE),
+                    )
+                )).all()
+                for resource_id, created_at in rows:
+                    candidates[resource_id] = (created_at, True)
+
+    return candidates
 
 
 def _serialize_confirmation(
@@ -190,7 +535,19 @@ async def _page_pending_decisions(
 async def _page_pending_confirmations(
     db: AsyncSession, page: int, page_size: int,
 ) -> tuple[list[dict], int]:
-    """Page policy-derived confirmations while returning an exact total."""
+    """Page policy-derived confirmations while returning an exact total.
+
+    The policy spans resource, channel and work fields, so the authoritative
+    decision stays in :func:`inspect_resource_confirmation`. To keep the
+    dashboard cheap on large libraries, :func:`_collect_confirmation_candidates`
+    first narrows the scan without joining every resource to its work: local
+    fields are checked on the resource table and work metadata is driven from
+    the much smaller work tables. Rows that are *provably* confirmations
+    (unlinked, season/episode ambiguous, missing declared batch coverage, or
+    missing an applicable work field) are counted without hydration; only the
+    remaining candidates are loaded with the explicit relationship graph below.
+    The full resource is hydrated only for the requested page.
+    """
     load_options = (
         # Channel/Agent models contain several default selectin relationships.
         # A wildcard guard prevents those unrelated graphs from being loaded
@@ -210,36 +567,52 @@ async def _page_pending_confirmations(
     )
     page_start = (page - 1) * page_size
     page_end = page_start + page_size
-    matched = 0
-    items: list[dict] = []
-    # The confirmation policy spans resource, channel and work fields, so it
-    # intentionally stays in the shared policy helper instead of duplicating
-    # a fragile dialect-specific SQL predicate. Read only the ordered ids up
-    # front, then hydrate resources in bounded batches; this avoids OFFSET's
-    # quadratic full-table scan while keeping ORM relationship memory bounded.
     from app.models.app_log import AppLog
     from app.models.resource_reparse_request import ResourceReparseRequest
 
-    external_issue = select(AppLog.id).where(
-        AppLog.resource_id == FileResource.id,
-        AppLog.status.in_(("failed", "retrying")),
-    ).exists()
-    pending_reparse = select(ResourceReparseRequest.id).where(
-        ResourceReparseRequest.resource_id == FileResource.id,
-        ResourceReparseRequest.error_message.is_(None),
-    ).exists()
-    ordered_ids = (await db.execute(
-        select(FileResource.id)
+    # Prefetch issue resources once instead of running a correlated EXISTS
+    # per candidate row: on large libraries the two per-row probes dominated
+    # the scan. The candidate set is still authoritative after this exclusion.
+    excluded_ids = set((await db.execute(
+        select(AppLog.resource_id)
         .where(
-            FileResource.confirmation_ignored_at.is_(None),
-            FileResource.metadata_failure_type.is_distinct_from("transient"),
-            ~pending_reparse,
-            ~external_issue,
+            AppLog.resource_id.isnot(None),
+            AppLog.status.in_(("failed", "retrying")),
         )
-        .order_by(FileResource.created_at.desc(), FileResource.id.desc())
-    )).scalars().all()
-    for batch_start in range(0, len(ordered_ids), _CONFIRMATION_SCAN_BATCH_SIZE):
-        batch_ids = ordered_ids[
+        .distinct()
+    )).scalars().all())
+    excluded_ids.update((await db.execute(
+        select(ResourceReparseRequest.resource_id)
+        .where(ResourceReparseRequest.error_message.is_(None))
+        .distinct()
+    )).scalars().all())
+    base_filters = (
+        FileResource.confirmation_ignored_at.is_(None),
+        FileResource.metadata_failure_type.is_distinct_from("transient"),
+    )
+    candidates = await _collect_confirmation_candidates(db, base_filters)
+    for resource_id in excluded_ids.intersection(candidates):
+        del candidates[resource_id]
+
+    definite_total = 0
+    definite_top: list[tuple] = []
+    uncertain_ids: list[str] = []
+    for resource_id, (created_at, is_definite) in sorted(
+        candidates.items(),
+        key=lambda item: (item[1][0], item[0]),
+        reverse=True,
+    ):
+        if is_definite:
+            definite_total += 1
+            if len(definite_top) < page_end:
+                definite_top.append((created_at, resource_id))
+        else:
+            uncertain_ids.append(resource_id)
+
+    matched = 0
+    uncertain_top: list[tuple] = []
+    for batch_start in range(0, len(uncertain_ids), _CONFIRMATION_SCAN_BATCH_SIZE):
+        batch_ids = uncertain_ids[
             batch_start:batch_start + _CONFIRMATION_SCAN_BATCH_SIZE
         ]
         batch_rows = (await db.execute(
@@ -259,10 +632,42 @@ async def _page_pending_confirmations(
             confirmation = inspect_resource_confirmation(resource, required_fields)
             if not confirmation.required:
                 continue
-            if page_start <= matched < page_end:
-                items.append(_serialize_confirmation(resource, confirmation))
             matched += 1
-    return items, matched
+            if len(uncertain_top) < page_end:
+                uncertain_top.append((resource.created_at, resource_id))
+
+    total = definite_total + matched
+    if total <= page_start:
+        return [], total
+
+    entries = [
+        (created_at, resource_id) for created_at, resource_id in definite_top
+    ] + uncertain_top
+    entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    page_ids = [resource_id for _, resource_id in entries[page_start:page_end]]
+    if not page_ids:
+        return [], total
+
+    page_rows = (await db.execute(
+        select(FileResource)
+        .where(FileResource.id.in_(page_ids))
+        .options(*load_options)
+    )).scalars().all()
+    rows_by_id = {resource.id: resource for resource in page_rows}
+    items: list[dict] = []
+    for resource_id in page_ids:
+        resource = rows_by_id.get(resource_id)
+        if resource is None:
+            continue
+        required_fields = (
+            resource.channel.required_metadata_fields
+            if resource.channel else None
+        )
+        confirmation = inspect_resource_confirmation(resource, required_fields)
+        if not confirmation.required:
+            continue
+        items.append(_serialize_confirmation(resource, confirmation))
+    return items, total
 
 
 async def _page_pending_plans(

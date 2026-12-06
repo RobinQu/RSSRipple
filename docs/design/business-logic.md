@@ -567,7 +567,7 @@ process_resources(agent, resources, db)
 
 ### Schedule 调度
 
-Dashboard 实时读取与后台调度相互独立：SPA 每 3 秒只请求 `/dashboard/downloads`，下载器 `list_torrents` 并发执行且单实例最多等待 2 秒；统计、Top4 Agent 与待办通过 `/dashboard/overview` 每 30 秒刷新。待确认总数仍调用统一 Channel 确认策略精确计算，但扫描查询必须显式限制 ORM 关系加载，禁止 Channel/Agent 默认 `selectin` 关系级联。
+Dashboard 实时读取与后台调度相互独立：SPA 每 3 秒只请求 `/dashboard/downloads`，下载器 `list_torrents` 并发执行且单实例最多等待 2 秒；统计、Top4 Agent 与待办通过 `/dashboard/overview` 每 30 秒刷新。待确认总数仍调用统一 Channel 确认策略精确计算，但扫描分两级：资源本地字段在 `file_resources` 上直接收窄，作品字段由较小的作品表反查资源外键，避免逐资源 JOIN 全部作品；外部异常日志与待重解析资源先一次性预取资源 ID 再从候选集中排除，禁止逐行 `EXISTS` 探测。并把「无作品关联 / 季集 ambiguous / 批量覆盖范围缺失 / 适用作品字段缺失」这类无需关系加载即可确定的待确认直接计数。仅剩余候选按批加载显式限制的 ORM 关系图，最终只对当前页资源做完整序列化。扫描查询必须显式限制 ORM 关系加载，禁止 Channel/Agent 默认 `selectin` 关系级联；该收窄集合必须始终是权威策略的超集。
 
 APScheduler（AsyncIOScheduler，内存 store）在 **worker 进程**启动时初始化（`APP_ROLE=worker` 或 `all`；`APP_ROLE=web` 的进程不起调度器、不消费队列）。**所有周期 job 只 enqueue 不执行**。两层机制保证 N 个 worker 各跑一份调度器时每个 interval 只执行一次：① tick 节流——`queue.throttle(<type>, ttl=interval)`（Redis SET NX EX，键 `rssripple:tick:<type>`），本 interval 内第一个 tick 胜出，其余直接跳过（active-key 去重只挡并发重复，挡不住错峰 tick，必须有这层）；② 队列 active-key 去重兜底并发窗口，BLPOP 单消费者保证恰好执行一次。job 函数体仍可直接调用（单测依赖）。
 
