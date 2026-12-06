@@ -638,3 +638,141 @@ class TestDownloaderTaskEffectiveStatus:
         await db_session.commit()
         got = await self._statuses(client, sample_downloader.id)
         assert got[task.id] == "organized"
+
+
+class TestManualTaskImport:
+    async def _mock_downloader(self, client, keep_seeding=False):
+        res = await client.post("/api/v1/downloaders", json={
+            "name": "Mock import target",
+            "type": "mock",
+            "download_dir": "/tmp/mock-downloads",
+            "keep_seeding": keep_seeding,
+        })
+        assert res.status_code == 201
+        return res.json()["data"]
+
+    @staticmethod
+    def _torrent_bytes(name="Upload.Movie.2026.mkv"):
+        import bencodepy
+
+        return bencodepy.encode({
+            b"info": {
+                b"name": name.encode(),
+                b"length": 1234,
+                b"piece length": 16384,
+                b"pieces": b"x" * 20,
+            }
+        })
+
+    async def test_import_magnets_creates_tasks_and_hides_internal_channel(
+        self, client, sample_channel
+    ):
+        dl = await self._mock_downloader(client)
+        links = [
+            "magnet:?xt=urn:btih:" + "a" * 40 + "&dn=Example.Show.S01E01",
+            "magnet:?xt=urn:btih:" + "b" * 40,
+        ]
+        res = await client.post(
+            f"/api/v1/downloaders/{dl['id']}/tasks/import",
+            json={"magnet_links": links, "keep_seeding": True},
+        )
+        assert res.status_code == 201
+        data = res.json()["data"]
+        assert len(data["created"]) == 2
+        assert data["failed"] == []
+        assert {item["title"] for item in data["created"]} == {
+            "Example.Show.S01E01", "Magnet bbbbbbbbbbbb",
+        }
+        assert all(item["status"] == "downloading" for item in data["created"])
+
+        tasks = await client.get(f"/api/v1/downloaders/{dl['id']}/tasks")
+        assert tasks.json()["meta"]["total"] == 2
+        assert all(task["agent_id"] is None for task in tasks.json()["data"])
+        assert all(task["keep_seeding"] is True for task in tasks.json()["data"])
+        assert all(task["file_resource"]["torrent_url"].startswith("magnet:")
+                   for task in tasks.json()["data"])
+
+        # A second import reuses the existing internal channel.
+        again = await client.post(
+            f"/api/v1/downloaders/{dl['id']}/tasks/import",
+            json={"magnet_links": ["magnet:?xt=urn:btih:" + "d" * 40]},
+        )
+        assert again.status_code == 201
+        assert len(again.json()["data"]["created"]) == 1
+
+        channels = await client.get("/api/v1/channels")
+        assert channels.status_code == 200
+        assert channels.json()["meta"]["total"] == 1
+        assert [item["id"] for item in channels.json()["data"]] == [sample_channel.id]
+
+    async def test_import_torrent_upload_caches_bytes(
+        self, client, db_session_factory, tmp_path, monkeypatch
+    ):
+        import base64
+        from pathlib import Path
+
+        from app.config import settings
+
+        monkeypatch.setattr(settings, "torrent_cache_dir", str(tmp_path))
+        dl = await self._mock_downloader(client)
+        payload = base64.b64encode(self._torrent_bytes()).decode()
+        res = await client.post(
+            f"/api/v1/downloaders/{dl['id']}/tasks/import",
+            json={"torrents": [{"filename": "upload.torrent", "content_base64": payload}]},
+        )
+        assert res.status_code == 201
+        data = res.json()["data"]
+        assert len(data["created"]) == 1
+        assert data["created"][0]["title"] == "Upload.Movie.2026.mkv"
+
+        from app.models.file_resource import FileResource
+
+        async with db_session_factory() as session:
+            resource = await session.get(FileResource, data["created"][0]["resource_id"])
+        assert resource is not None
+        assert resource.title_raw == "Upload.Movie.2026.mkv"
+        assert resource.torrent_file is not None
+        assert Path(resource.torrent_file).read_bytes() == self._torrent_bytes()
+        assert resource.torrent_file.startswith(str(tmp_path))
+        assert resource.torrent_url.startswith("magnet:?xt=urn:btih:")
+        assert resource.confirmation_ignored_at is not None
+
+    async def test_import_reports_invalid_items_and_keeps_valid_ones(
+        self, client, sample_channel
+    ):
+        dl = await self._mock_downloader(client)
+        res = await client.post(
+            f"/api/v1/downloaders/{dl['id']}/tasks/import",
+            json={
+                "magnet_links": [
+                    "magnet:?xt=urn:btih:" + "c" * 40 + "&dn=Valid",
+                    "not-a-magnet",
+                ],
+                "torrents": [{"filename": "bad.torrent", "content_base64": "bm90IGEgdG9ycmVudA=="}],
+            },
+        )
+        assert res.status_code == 201
+        data = res.json()["data"]
+        assert len(data["created"]) == 1
+        assert {item["kind"] for item in data["failed"]} == {"magnet", "torrent"}
+        assert all(item["message"] for item in data["failed"])
+
+    async def test_import_validation_and_downloader_lookup(self, client):
+        res = await client.post(
+            "/api/v1/downloaders/missing/tasks/import",
+            json={"magnet_links": ["magnet:?xt=urn:btih:" + "d" * 40]},
+        )
+        assert res.status_code == 404
+
+        dl = await self._mock_downloader(client)
+        res = await client.post(
+            f"/api/v1/downloaders/{dl['id']}/tasks/import", json={}
+        )
+        assert res.status_code == 422
+
+        too_many = ["magnet:?xt=urn:btih:" + "e" * 40] * 51
+        res = await client.post(
+            f"/api/v1/downloaders/{dl['id']}/tasks/import",
+            json={"magnet_links": too_many},
+        )
+        assert res.status_code == 422

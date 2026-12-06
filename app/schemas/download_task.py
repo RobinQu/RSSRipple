@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, computed_field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from app.schemas.file_resource import FileResourceResponse
 
@@ -53,6 +53,50 @@ class ManualTaskCreate(BaseModel):
         from app.schemas.downloader import _translate_legacy_keep_seeding
 
         return _translate_legacy_keep_seeding(data)
+
+
+class ManualTorrentUpload(BaseModel):
+    """One uploaded .torrent file, base64-encoded inside the JSON payload."""
+
+    filename: str | None = Field(default=None, max_length=255)
+    content_base64: str = Field(min_length=1)
+
+
+class ManualTaskImportRequest(BaseModel):
+    """Batch import of raw magnet links and/or uploaded .torrent files."""
+
+    magnet_links: list[str] = Field(default_factory=list)
+    torrents: list[ManualTorrentUpload] = Field(default_factory=list)
+    keep_seeding: bool | None = None
+
+    @model_validator(mode="after")
+    def _validate_batch_size(self) -> "ManualTaskImportRequest":
+        from app.services.manual_task_import import MAX_IMPORT_ITEMS
+
+        total = len(self.magnet_links) + len(self.torrents)
+        if total == 0:
+            raise ValueError("at least one magnet link or torrent file is required")
+        if total > MAX_IMPORT_ITEMS:
+            raise ValueError(f"at most {MAX_IMPORT_ITEMS} items per import")
+        return self
+
+
+class ManualTaskImportCreated(BaseModel):
+    task_id: str
+    resource_id: str
+    title: str
+    status: str
+
+
+class ManualTaskImportFailure(BaseModel):
+    kind: str
+    name: str
+    message: str
+
+
+class ManualTaskImportResponse(BaseModel):
+    created: list[ManualTaskImportCreated] = []
+    failed: list[ManualTaskImportFailure] = []
 
 
 class TaskActionResponse(BaseModel):

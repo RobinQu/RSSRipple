@@ -99,11 +99,22 @@ async def list_channels(
 ):
     from app.models.agent import Agent
     from app.models.file_resource import FileResource
+    from app.services.manual_task_import import MANUAL_CHANNEL_URL
+
     offset = (page - 1) * page_size
-    total_q = await db.execute(select(func.count()).select_from(Channel))
+    # The internal manual-import channel parks resources created by direct
+    # downloader task imports; it is not an RSS subscription and is hidden.
+    visible = Channel.url != MANUAL_CHANNEL_URL
+    total_q = await db.execute(
+        select(func.count()).select_from(Channel).where(visible)
+    )
     total = total_q.scalar_one()
     result = await db.execute(
-        select(Channel).order_by(Channel.created_at.desc()).offset(offset).limit(page_size)
+        select(Channel)
+        .where(visible)
+        .order_by(Channel.created_at.desc())
+        .offset(offset)
+        .limit(page_size)
     )
     channels = result.scalars().all()
     channel_ids = [channel.id for channel in channels]

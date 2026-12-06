@@ -866,6 +866,26 @@ export interface DownloadTask {
   agent?: Agent;
 }
 
+// POST /downloaders/{id}/tasks/import — manual batch task creation from
+// pasted magnet links and/or uploaded .torrent files.
+export interface ManualTaskImportCreated {
+  task_id: string;
+  resource_id: string;
+  title: string;
+  status: TaskStatus;
+}
+
+export interface ManualTaskImportFailure {
+  kind: 'magnet' | 'torrent';
+  name: string;
+  message: string;
+}
+
+export interface ManualTaskImportResult {
+  created: ManualTaskImportCreated[];
+  failed: ManualTaskImportFailure[];
+}
+
 // PendingDecision
 export type DecisionStatus = 'pending' | 'decided' | 'expired' | 'skipped';
 

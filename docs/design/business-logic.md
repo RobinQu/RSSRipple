@@ -548,6 +548,8 @@ process_resources(agent, resources, db)
 
 `dispatch_download` 的"创建任务 + 提交下载器"主体已抽取为 `create_and_submit_task(resource, downloader, db, agent_id, download_dir, keep_seeding)`，供手动创建复用。创建时把 `keep_seeding` 的有效值冻结到 DownloadTask 并纳入队列幂等参数：Agent 任务继承 Downloader 默认，手动任务可显式覆盖；后续修改下载器默认值不影响在途任务。`keep_seeding=true` 的下载任务完成通知不停种，整理只允许 hardlink/copy（命中 move 规则按 hardlink），且不参与日常过期任务清理。手动创建下载任务（`POST /tasks`）完全绕过 Agent：用户从资源列表/资源详情选择 Downloader，后端直接以 `agent_id=None`、`download_dir=downloader.download_dir`（根目录，不加子目录）调用同一 `create_and_submit_task` 提交；不做去重检查（手动创建是显式用户意图，允许重复任务）。
 
+**批量手动导入**（`POST /downloaders/{id}/tasks/import`）：下载器详情页可一次粘贴多个 magnet 或上传多个 `.torrent`。服务端先逐条校验（magnet 必须有 `urn:btih`/`urn:btmh` xt，种子必须通过 bencode/info 解析且 ≤20MB），合法条目与非法条目分开返回；每个合法条目创建 `FileResource` 后复用 `create_and_submit_task`（`agent_id=None`、根目录、可覆盖 `keep_seeding`），逐条 commit，保证后续失败不回滚已提交任务。资源挂在惰性创建的内部 Channel（固定 id、`manual://downloads`、`inactive`，不出现在频道列表且不参与调度），并写 `confirmation_ignored_at` 跳过元数据待确认与回填。上传 `.torrent` 以 `<resource_id>-<sha256>.torrent` 写入 `TORRENT_CACHE_DIR`；`torrent_url` 记录由 info dict 计算的 v1 magnet 作为缓存不可读时的回退。magnet 条目仅创建任务，不触发 magnet 元数据解析；后续文件清单由下载器/通知快照路径提供。
+
 ### 手动 metadata 搜索与修正流程
 
 ```

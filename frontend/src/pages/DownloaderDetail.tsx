@@ -27,6 +27,7 @@ import {
   ArrowDown,
   ArrowUp,
   Trash2,
+  Plus,
 } from 'lucide-react';
 import { downloadersApi } from '../api/downloaders';
 import { tasksApi } from '../api/tasks';
@@ -37,6 +38,7 @@ import EllipsisText from '../components/EllipsisText';
 import ColumnSettings from '../components/ColumnSettings';
 import SortSettings, { type SortEntry, type SortField } from '../components/SortSettings';
 import DownloadTaskTable from '../components/DownloadTaskTable';
+import ImportDownloadTasksModal from '../components/ImportDownloadTasksModal';
 import ResourceDetailDrawer from '../components/ResourceDetailDrawer';
 import { ACTIVE_TORRENT_STATUSES, TORRENT_STATUS_TAG_COLORS } from '../utils/torrent';
 import {
@@ -97,6 +99,7 @@ export default function DownloaderDetail() {
   const [torrentColumnCfg, setTorrentColumnCfg] = useState<ChannelColumnConfig | null>(null);
   const [torrentSorts, setTorrentSorts] = useState<SortEntry[]>(DEFAULT_TORRENT_SORTS);
   const [selectedResource, setSelectedResource] = useState<FileResource | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
 
   useEffect(() => {
     setTorrentColumnCfg(id ? loadColumnConfig(torrentColumnStorageKey(id)) : null);
@@ -197,6 +200,19 @@ export default function DownloaderDetail() {
   useEffect(() => {
     fetchTasks();
   }, [fetchTasks]);
+
+  const handleTasksImported = useCallback(
+    (created: number) => {
+      if (created <= 0) return;
+      if (taskPage !== 1) {
+        setTaskPage(1);
+      } else {
+        fetchTasks();
+      }
+      fetchTorrents();
+    },
+    [taskPage, fetchTasks, fetchTorrents],
+  );
 
   const hasActiveTorrents = torrents.some((torrent) => ACTIVE_TORRENT_STATUSES.has(torrent.status));
   const hasActiveTasks = tasks.some((task) =>
@@ -437,6 +453,15 @@ export default function DownloaderDetail() {
                     setTaskStatus(v);
                     setTaskPage(1);
                   }}
+                  toolbarRightExtra={
+                    <Button
+                      type="primary"
+                      icon={<Plus size={14} />}
+                      onClick={() => setImportOpen(true)}
+                    >
+                      {t('downloaders.addTask')}
+                    </Button>
+                  }
                   extraColumns={taskExtraColumns}
                   onRowClick={(task) => {
                     if (task.file_resource) setSelectedResource(task.file_resource);
@@ -489,6 +514,14 @@ export default function DownloaderDetail() {
           ]}
         />
       </Card>
+
+      {/* Batch task creation from pasted magnets / uploaded .torrent files. */}
+      <ImportDownloadTasksModal
+        open={importOpen}
+        downloader={dl}
+        onClose={() => setImportOpen(false)}
+        onCreated={handleTasksImported}
+      />
 
       {/* Read-only resource view: tasks open the shared resource drawer with
           all write actions disabled. */}

@@ -1,5 +1,10 @@
 import { api } from './client';
-import type { DownloaderInstance, DownloadTask, TorrentInfo } from '../types';
+import type {
+  DownloaderInstance,
+  DownloadTask,
+  ManualTaskImportResult,
+  TorrentInfo,
+} from '../types';
 
 export interface DownloaderCreate {
   name: string;
@@ -48,4 +53,12 @@ export const downloadersApi = {
     api.get<DownloadTask[]>(
       `/downloaders/${id}/tasks?page=${page}&page_size=${pageSize}${sort ? `&sort=${encodeURIComponent(sort)}` : ''}${status ? `&status=${encodeURIComponent(status)}` : ''}`,
     ),
+  importTasks: (
+    id: string,
+    body: {
+      magnet_links?: string[];
+      torrents?: { filename?: string; content_base64: string }[];
+      keep_seeding?: boolean | null;
+    },
+  ) => api.post<ManualTaskImportResult>(`/downloaders/${id}/tasks/import`, body),
 };

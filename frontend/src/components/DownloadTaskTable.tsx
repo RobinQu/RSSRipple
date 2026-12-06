@@ -75,6 +75,9 @@ interface Props {
   /** Extra toolbar content on the left, next to the status filter (e.g. the
    * agent tab's batch-retry buttons). */
   toolbarExtra?: ReactNode;
+  /** Extra content at the far right of the toolbar (e.g. the downloader
+   * detail page's "add task" button). */
+  toolbarRightExtra?: ReactNode;
   /** Extra fixed-right columns appended after progress (e.g. the agent tab's
    * error popover and row actions). */
   extraColumns?: TableColumnsType<DownloadTask>;
@@ -101,6 +104,7 @@ export default function DownloadTaskTable({
   statusFilter,
   onStatusFilterChange,
   toolbarExtra,
+  toolbarRightExtra,
   extraColumns,
   rowSelection,
   onRowClick,
@@ -239,6 +243,7 @@ export default function DownloadTaskTable({
             hint={columnSettingsHint}
             onChange={onColumnsChange}
           />
+          {toolbarRightExtra}
         </Space>
       </div>
       <Table<DownloadTask>

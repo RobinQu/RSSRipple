@@ -16,6 +16,12 @@ from app.models.download_task import DownloadTask
 from app.models.downloader import DownloaderInstance
 from app.models.storage_volume import StorageVolume
 from app.schemas.common import paginated_response, success_response
+from app.schemas.download_task import (
+    ManualTaskImportCreated,
+    ManualTaskImportFailure,
+    ManualTaskImportRequest,
+    ManualTaskImportResponse,
+)
 from app.schemas.downloader import (
     DownloaderCreate,
     DownloaderResponse,
@@ -244,6 +250,77 @@ async def list_downloader_tasks(
         page=page,
         page_size=page_size,
     )
+
+
+@router.post("/downloaders/{downloader_id}/tasks/import", status_code=201)
+async def import_downloader_tasks(
+    downloader_id: str,
+    body: ManualTaskImportRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Create download tasks from pasted magnet links and/or uploaded torrents.
+
+    Invalid entries are reported per item so a batch keeps its valid members.
+    Manual imports bypass Agents/channel metadata and are parked in an internal
+    hidden Channel (see ``app.services.manual_task_import``).
+    """
+    from app.services.manual_task_import import (
+        ImportFailure,
+        ImportItemError,
+        import_manual_tasks,
+        prepare_magnet,
+        prepare_torrent,
+    )
+
+    dl = await db.get(DownloaderInstance, downloader_id)
+    if not dl:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "success": False,
+                "data": None,
+                "error": {"code": "NOT_FOUND", "message": "Downloader not found"},
+                "meta": {},
+            },
+        )
+
+    prepared = []
+    failed: list[ImportFailure] = []
+    for link in body.magnet_links:
+        try:
+            prepared.append(prepare_magnet(link))
+        except ImportItemError as exc:
+            failed.append(
+                ImportFailure(kind="magnet", name=link.strip()[:512], message=str(exc))
+            )
+    for index, upload in enumerate(body.torrents, start=1):
+        label = upload.filename or f"torrent-{index}"
+        try:
+            prepared.append(prepare_torrent(upload.filename, upload.content_base64))
+        except ImportItemError as exc:
+            failed.append(ImportFailure(kind="torrent", name=label, message=str(exc)))
+
+    created = []
+    if prepared:
+        created = await import_manual_tasks(
+            db, dl, prepared, keep_seeding=body.keep_seeding
+        )
+    response = ManualTaskImportResponse(
+        created=[
+            ManualTaskImportCreated(
+                task_id=item.task_id,
+                resource_id=item.resource_id,
+                title=item.title,
+                status=item.status,
+            )
+            for item in created
+        ],
+        failed=[
+            ManualTaskImportFailure(kind=item.kind, name=item.name, message=item.message)
+            for item in failed
+        ],
+    )
+    return success_response(response.model_dump())
 
 
 @router.get("/downloaders/{downloader_id}/torrents")
