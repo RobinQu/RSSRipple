@@ -545,6 +545,27 @@ async def test_create_notification_snapshots_and_pauses(db_session, seed):
     assert seed.resource.listing_reconcile_status == "pending"
 
 
+async def test_create_notification_promotes_placeholder_magnet_title(db_session, seed):
+    from app.models.resource_reparse_request import ResourceReparseRequest
+
+    seed.resource.title_raw = "Magnet abcdef123456"
+    seed.resource.search_title = "Magnet abcdef123456"
+    await db_session.commit()
+
+    n, created = await create_notification_for_task(db_session, seed.task)
+    await db_session.commit()
+
+    assert created is True
+    assert n.payload["resource"]["title_raw"] == "Test.Series.S01"
+    request = await db_session.scalar(select(ResourceReparseRequest).where(
+        ResourceReparseRequest.resource_id == seed.resource.id
+    ))
+    assert request is not None
+    await db_session.refresh(seed.resource)
+    assert seed.resource.title_raw == "Test.Series.S01"
+    assert seed.resource.search_title == "Test Series"
+
+
 async def test_create_notification_keep_seeding_never_pauses(
     db_session, seed
 ):

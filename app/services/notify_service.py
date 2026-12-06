@@ -382,7 +382,18 @@ async def _build_snapshot(
         )
         if listing.files:
             await mark_listing_reconcile_pending(db, resource.id)
+        from app.services.resource_title import apply_torrent_name_title
+
+        title_changed = apply_torrent_name_title(resource, listing.name)
         await apply_resource_listing(db, resource, listing.files)
+        if title_changed:
+            # The downloader supplied the resolved torrent name after the
+            # original (placeholder-title) metadata attempt had already
+            # finished. Queue a durable reparse in this transaction; the
+            # periodic dispatcher wakes it after commit.
+            from app.services.resource_reparse_requests import create_request
+
+            await create_request(db, resource.id, resource.channel_id)
     await require_execution_ownership()
     torrent_info = (
         {"name": listing.name, "files": listing.files}
