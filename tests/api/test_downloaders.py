@@ -912,6 +912,76 @@ class TestManualTaskImport:
         assert {item["kind"] for item in data["failed"]} == {"magnet", "torrent"}
         assert all(item["message"] for item in data["failed"])
 
+    async def test_placeholder_magnet_title_is_promoted_before_metadata(
+        self,
+        client,
+        db_session_factory,
+        tmp_path,
+        monkeypatch,
+        sample_series,
+    ):
+        from app.job_handlers import _handle_reprocess_resource_metadata
+        from app.models.file_resource import FileResource
+        from app.services.resource_reparse_requests import create_request
+        from app.utils.time import utcnow
+
+        monkeypatch.setattr("app.job_handlers._refresh_runtime_config", AsyncMock())
+        monkeypatch.setattr(
+            "app.services.resource_organize_refresh.enqueue_resource_organize_refresh",
+            AsyncMock(return_value=True),
+        )
+        captured: dict[str, str | None] = {}
+
+        class FakeAgent:
+            async def process(self, resource, channel, db, force_refresh=False):
+                captured["title_raw"] = resource.title_raw
+                captured["search_title"] = resource.search_title
+                resource.series_id = sample_series.id
+                resource.season = 1
+                resource.episode = 1
+                resource.episode_confidence = "raw"
+                resource.metadata_matched_at = utcnow()
+
+        monkeypatch.setattr(
+            "app.services.metadata_agent.get_agent", lambda: FakeAgent()
+        )
+        dl = await self._mock_downloader(client)
+        res = await client.post(
+            f"/api/v1/downloaders/{dl['id']}/tasks/import",
+            json={
+                "magnet_links": ["magnet:?xt=urn:btih:" + "9" * 40],
+                "parse_metadata": False,
+            },
+        )
+        assert res.status_code == 201
+        resource_id = res.json()["data"]["created"][0]["resource_id"]
+
+        cached = tmp_path / "resolved.torrent"
+        cached.write_bytes(self._torrent_bytes("Placeholder.Show.S01E01.mkv"))
+        async with db_session_factory() as session:
+            resource = await session.get(FileResource, resource_id)
+            assert resource is not None
+            assert resource.title_raw.startswith("Magnet ")
+            resource.torrent_file = str(cached)
+            request = await create_request(session, resource_id, resource.channel_id)
+            await session.commit()
+            channel_id = resource.channel_id
+        assert request is not None
+
+        result = await _handle_reprocess_resource_metadata({
+            "request_id": request.id,
+            "resource_id": resource_id,
+            "channel_id": channel_id,
+        })
+        assert result == {"status": "done"}
+        assert captured["title_raw"] == "Placeholder.Show.S01E01.mkv"
+        assert captured["search_title"] == "Placeholder Show"
+
+        async with db_session_factory() as session:
+            resource = await session.get(FileResource, resource_id)
+        assert resource.title_raw == "Placeholder.Show.S01E01.mkv"
+        assert resource.series_id == sample_series.id
+
     async def test_import_validation_and_downloader_lookup(self, client):
         res = await client.post(
             "/api/v1/downloaders/missing/tasks/import",

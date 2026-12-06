@@ -1240,6 +1240,31 @@ def test_read_torrent_root_name_multi_file(tmp_path):
 
 
 # =============================================================================
+# read_torrent_display_name
+# =============================================================================
+
+def test_read_torrent_display_name_single_file(tmp_path):
+    p = tmp_path / "single.torrent"
+    p.write_bytes(_single_torrent("Movie.mkv", 100))
+    assert ti.read_torrent_display_name(str(p)) == "Movie.mkv"
+
+
+def test_read_torrent_display_name_multi_file_uses_root(tmp_path):
+    p = tmp_path / "multi.torrent"
+    p.write_bytes(_multi_torrent([(["Show S01", "a.mkv"], 100)]))
+    assert ti.read_torrent_display_name(str(p)) == "root"
+
+
+def test_read_torrent_display_name_invalid_payloads(tmp_path):
+    bad = tmp_path / "bad.torrent"
+    bad.write_bytes(b"not bencode")
+    assert ti.read_torrent_display_name(str(bad)) is None
+    nondict = tmp_path / "nondict.torrent"
+    nondict.write_bytes(bencodepy.encode(b"spam"))
+    assert ti.read_torrent_display_name(str(nondict)) is None
+
+
+# =============================================================================
 # _is_main_video defensive branch
 # =============================================================================
 

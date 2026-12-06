@@ -20,7 +20,7 @@ from app.models.file_resource import FileResource
 from app.services.torrent_inspect import (
     fetch_torrent_file_detailed,
     parse_torrent_files,
-    read_torrent_root_name,
+    read_torrent_display_name,
 )
 from app.utils.time import utcnow
 
@@ -218,22 +218,24 @@ async def record_torrent_fetch_failure(
 
 
 async def _cached_torrent_listing(path: str) -> ResourceListing | None:
-    """Parse a cached .torrent into a listing, preserving its root name.
+    """Parse a cached .torrent into a listing, preserving its display name.
 
     ``parse_torrent_files`` keeps paths relative to the torrent root, while the
     downloader materializes multi-file torrents under ``download_dir/<name>``.
     Notification snapshots and organize planning need that same root name to
-    locate files without scanning the shared download root.
+    locate files without scanning the shared download root. Single-file
+    torrents also expose their file name so generic magnet titles can be
+    promoted after metadata resolution.
     """
     files = await asyncio.to_thread(parse_torrent_files, path)
     if files is None:
         return None
-    root_name = await asyncio.to_thread(read_torrent_root_name, path)
+    display_name = await asyncio.to_thread(read_torrent_display_name, path)
     return ResourceListing(
         files=files,
         source="torrent_cache",
         provider="torrent_cache",
-        name=root_name,
+        name=display_name,
     )
 
 
@@ -286,9 +288,9 @@ async def fetch_resource_torrent(
         return result
     await db.commit()
     resource.torrent_file = path
-    root_name = await asyncio.to_thread(read_torrent_root_name, path)
+    display_name = await asyncio.to_thread(read_torrent_display_name, path)
     return ResourceListing(
-        files=files, source="torrent_fetch", provider="http", name=root_name
+        files=files, source="torrent_fetch", provider="http", name=display_name
     )
 
 
@@ -639,11 +641,14 @@ async def reconcile_resource(
         provider="caller" if files is not None else None,
     )
     attempt_id = None
+    channel_id: str | None = None
+    title_changed = False
     try:
         async with committed_session() as db:
             resource = await db.get(FileResource, resource_id)
             if resource is None:
                 return ResourceListing(error="resource not found")
+            channel_id = resource.channel_id
             if (
                 expected_magnet_attempt_id is not None
                 and resource.magnet_resolve_attempt_id != expected_magnet_attempt_id
@@ -663,6 +668,13 @@ async def reconcile_resource(
                 listing = await resolve_resource_listing(db, resource, fetch_http=False)
             if not listing.files:
                 raise RuntimeError(listing.error or "no resource listing is available")
+            if listing.name is None and resource.torrent_file:
+                listing.name = await asyncio.to_thread(
+                    read_torrent_display_name, resource.torrent_file
+                )
+            from app.services.resource_title import apply_torrent_name_title
+
+            title_changed = apply_torrent_name_title(resource, listing.name)
             await apply_resource_listing(db, resource, listing.files, publish=True)
             predicates = [
                 FileResource.id == resource_id,
@@ -703,6 +715,12 @@ async def reconcile_resource(
         await dispatch_pending_publications()
     except Exception:  # noqa: BLE001 - committed publications retain the wakeup
         logger.warning("[listing] publication dispatch failed for %s", resource_id, exc_info=True)
+    # A generic magnet title promoted from a late .torrent name needs another
+    # metadata pass: the original attempt ran before content evidence existed.
+    if title_changed and channel_id:
+        from app.services.resource_reparse_requests import request_metadata_reparse
+
+        await request_metadata_reparse(resource_id, channel_id)
     # A late listing (magnet resolution / retry) can arrive after the download
     # completed and its notification snapshot was frozen. Refresh that snapshot
     # so a pending/failed organize plan is rebuilt with the new assignments.

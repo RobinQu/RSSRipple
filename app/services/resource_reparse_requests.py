@@ -87,6 +87,21 @@ async def wake_request(request: ReparseRequest) -> bool:
     return True
 
 
+async def request_metadata_reparse(resource_id: str, channel_id: str) -> bool:
+    """Create, commit and wake a durable metadata reparse request.
+
+    Callers use this when content evidence (e.g. a resolved magnet title)
+    became available after the original metadata attempt already finished.
+    Returns False when a live request already exists.
+    """
+    async with committed_session() as db:
+        request = await create_request(db, resource_id, channel_id)
+    if request is None:
+        return False
+    await wake_request(request)
+    return True
+
+
 async def dispatch_pending_reparses() -> None:
     async def claim():
         table = ResourceReparseRequest

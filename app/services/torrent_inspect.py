@@ -361,6 +361,27 @@ def read_torrent_root_name(path: str) -> str | None:
     return _decode_text(name) if name is not None else None
 
 
+def read_torrent_display_name(path: str) -> str | None:
+    """Return ``info/name`` for single-file and multi-file torrents.
+
+    Unlike :func:`read_torrent_root_name`, this includes a single-file
+    torrent's file name. Callers use it as a human-readable release title when
+    a magnet import had no ``dn`` parameter.
+    """
+    try:
+        decoded = bencodepy.decode(Path(path).read_bytes())
+    except Exception:
+        return None
+    if not isinstance(decoded, dict):
+        return None
+    info = decoded.get(b"info")
+    if not isinstance(info, dict):
+        return None
+    name = info.get(b"name.utf-8") or info.get(b"name")
+    text = _decode_text(name).strip() if name is not None else ""
+    return text or None
+
+
 def _is_main_video(entry: dict) -> bool:
     """True when the entry looks like a main feature video file.
 

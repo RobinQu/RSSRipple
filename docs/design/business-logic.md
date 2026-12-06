@@ -550,6 +550,8 @@ process_resources(agent, resources, db)
 
 **批量手动导入**（`POST /downloaders/{id}/tasks/import`）：下载器详情页可一次粘贴多个 magnet 或上传多个 `.torrent`。服务端先逐条校验（magnet 必须有 `urn:btih`/`urn:btmh` xt，种子必须通过 bencode/info 解析且 ≤20MB），合法条目与非法条目分开返回；每个合法条目创建 `FileResource` 后复用 `create_and_submit_task`（`agent_id=None`、根目录、可覆盖 `keep_seeding`），并发布 `created` publication；逐条 commit，保证后续失败不回滚已提交任务。资源挂在惰性创建的内部 Channel（固定 id、`manual://downloads`、`inactive`、metadata agent 开启；频道列表可见供人工修正，但因 inactive 不调度抓取，且显式排除在全局 backfill 外），并写 `confirmation_ignored_at` 跳过 Dashboard 待确认。`parse_metadata=true`（默认）时每个资源在同一事务写入 `ResourceReparseRequest`，commit 后唤醒 `reprocess_resource_metadata`：上传种子直接用缓存清单做 torrent 内容分析/自动文件角色与季集映射，再走 metadata 匹配、作品/合集绑定、`bind_single_work_assignments`/`link_declared_seasons`/cluster 富化；magnet 条目由该任务触发 magnet 元数据解析，解析完成经 listing reconcile 写回文件关联。上传 `.torrent` 以 `<resource_id>-<sha256>.torrent` 写入 `TORRENT_CACHE_DIR`；`torrent_url` 记录由 info dict 计算的 v1 magnet 作为缓存不可读时的回退。
 
+**magnet 占位标题提升**：无 `dn` 参数的 magnet 初始标题仅为 `Magnet <hash前12位>`，无法可靠检索 metadata。magnet 元数据解析完成、缓存 `.torrent` 后，listing 的 `info/name`（单文件种子也为文件名）替换占位 `title_raw`，并用 `extract_release_title` 生成干净的 `search_title`；仅替换占位标题，绝不覆盖用户提供的 `dn` 或 RSS 标题。标题变化会追加一次持久化 metadata reparse（`request_metadata_reparse`），使首次在占位标题上失败的作品匹配得以用真实发布名重跑；reconcile 仍会刷新通知/整理计划。magnet 解析失败或无缓存的资源保留占位标题，可在「Manual Imports」频道人工编辑。
+
 **关联变化后的整理刷新**：`reprocess_resource_metadata` 成功/终态后与每次成功的 listing reconcile 均以稳定 key 入队 `refresh_resource_organize`；该任务重建已完成任务的冻结通知 payload，并让 pending/failed organize plan 按最新 `file_associations` 重新规划。这样“任务先完成、元数据/磁力清单后解析完”的竞态最终仍会收敛；若文件关联仍为 partial/unavailable，organizer 继续按原有规则拒绝自动整理，可在「手动导入」频道或变更计划详情中人工补全。
 
 ### 手动 metadata 搜索与修正流程

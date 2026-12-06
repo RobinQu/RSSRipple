@@ -86,7 +86,7 @@ async def test_cached_torrent_listing_preserves_root_name(
         lambda _path: [{"name": "Show S01E01.mkv", "size": 10}],
     )
     monkeypatch.setattr(
-        listing_service, "read_torrent_root_name", lambda _path: "Show Root"
+        listing_service, "read_torrent_display_name", lambda _path: "Show Root"
     )
 
     result = await listing_service.resolve_resource_listing(db_session, resource)
@@ -94,6 +94,52 @@ async def test_cached_torrent_listing_preserves_root_name(
     assert result.source == "torrent_cache" and result.provider == "torrent_cache"
     assert result.name == "Show Root"
     assert result.files == [{"name": "Show S01E01.mkv", "size": 10}]
+
+
+async def test_reconcile_promotes_placeholder_title_and_requests_reparse(
+    db_session, sample_channel, monkeypatch, tmp_path
+):
+    cached = tmp_path / "cached.torrent"
+    cached.write_bytes(b"placeholder")
+    resource = await _resource(
+        db_session,
+        sample_channel.id,
+        title_raw="Magnet abcdef123456",
+        search_title="Magnet abcdef123456",
+        torrent_file=str(cached),
+    )
+    await publish_resource(db_session, resource.id, kind="created")
+    await db_session.commit()
+    monkeypatch.setattr(
+        listing_service,
+        "parse_torrent_files",
+        lambda _path: [{"name": "Show.S01E01.mkv", "size": 10}],
+    )
+    monkeypatch.setattr(
+        listing_service,
+        "read_torrent_display_name",
+        lambda _path: "Show.S01E01.mkv",
+    )
+    monkeypatch.setattr(
+        "app.services.publication_dispatch.dispatch_pending_publications",
+        AsyncMock(),
+    )
+    monkeypatch.setattr(
+        "app.services.resource_organize_refresh.enqueue_resource_organize_refresh",
+        AsyncMock(),
+    )
+    reparse = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        "app.services.resource_reparse_requests.request_metadata_reparse", reparse
+    )
+
+    result = await listing_service.reconcile_resource(resource.id)
+
+    assert result.error is None
+    await db_session.refresh(resource)
+    assert resource.title_raw == "Show.S01E01.mkv"
+    assert resource.search_title == "Show"
+    reparse.assert_awaited_once_with(resource.id, sample_channel.id)
 
 
 async def test_http_retry_backoff_permanent_failure_and_attempt_cas(
