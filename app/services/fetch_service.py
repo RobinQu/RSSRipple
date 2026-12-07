@@ -365,7 +365,7 @@ async def _process_resource_metadata_once(
                     )
             from app.services.resource_title import apply_torrent_name_title
 
-            apply_torrent_name_title(resource, torrent_listing.name)
+            apply_torrent_name_title(resource, getattr(torrent_listing, "name", None))
             # Channel A torrent inspection: deterministic .torrent
             # file-listing analysis may reclassify the resource as a
             # batch the title regexes missed. Runs before metadata
