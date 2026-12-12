@@ -386,7 +386,7 @@ async def _collect_confirmation_candidates(
 
 
 def _serialize_confirmation(
-    resource: FileResource, confirmation: ResourceConfirmation,
+    resource: FileResource, confirmation: ResourceConfirmation, download_status: str | None,
 ) -> dict:
     # Resources whose flat work FKs are cleared still resolve to library
     # works: parked-on-collection rows keep ``collection_id``, links-carried
@@ -425,8 +425,11 @@ def _serialize_confirmation(
                 entity.title_cn or entity.title_en or entity.original_title
             )
             break
+    payload = FileResourceResponse.model_validate(resource)
+    payload.has_download_task = download_status is not None
+    payload.download_status = download_status
     return {
-        "resource": FileResourceResponse.model_validate(resource).model_dump(),
+        "resource": payload.model_dump(),
         "channel_name": resource.channel.name if resource.channel else None,
         "work_title": work_title,
         "work_ref": work_ref,
@@ -648,11 +651,16 @@ async def _page_pending_confirmations(
     if not page_ids:
         return [], total
 
+    from app.api.v1.resources import _latest_task_status_by_resource
+
     page_rows = (await db.execute(
         select(FileResource)
         .where(FileResource.id.in_(page_ids))
         .options(*load_options)
     )).scalars().all()
+    # Downloading does not resolve a confirmation. Show the latest outcome
+    # without adding task joins to the full candidate scan.
+    statuses = await _latest_task_status_by_resource(db, page_rows)
     rows_by_id = {resource.id: resource for resource in page_rows}
     items: list[dict] = []
     for resource_id in page_ids:
@@ -666,7 +674,7 @@ async def _page_pending_confirmations(
         confirmation = inspect_resource_confirmation(resource, required_fields)
         if not confirmation.required:
             continue
-        items.append(_serialize_confirmation(resource, confirmation))
+        items.append(_serialize_confirmation(resource, confirmation, statuses.get(resource_id)))
     return items, total
 
 

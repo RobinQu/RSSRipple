@@ -239,6 +239,9 @@ export function useResourceEditWizard({
         titles[workKeyOf('movie', d.movie_id)] =
           d.movie?.original_title || d.movie?.title_cn || d.movie?.title_en || '';
       }
+      // The organize drawer targets file assignment. Direct downloads can
+      // still need a work before there is anything to assign those files to.
+      if (initialStep === 1 && nextWorks.length === 0) setStep(0);
       setWorks(nextWorks);
       setWorkTitles(titles);
       // Season evidence per work: the series brief carries season_number;

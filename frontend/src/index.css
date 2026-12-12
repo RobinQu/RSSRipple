@@ -665,7 +665,8 @@ a:hover {
 
 .pending-resource-inspect {
   display: flex;
-  flex: 0 0 auto;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 4px;
 }
 
@@ -723,6 +724,18 @@ a:hover {
 
   .pending-resource-fields {
     justify-content: flex-start;
+  }
+}
+
+@media (max-width: 480px) {
+  .pending-resource-inspect {
+    display: grid;
+    grid-template-columns: minmax(max-content, 1fr) 1fr;
+    align-self: stretch;
+  }
+
+  .pending-resource-inspect .ant-btn {
+    height: 32px;
   }
 }
 

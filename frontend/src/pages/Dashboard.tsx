@@ -41,6 +41,7 @@ import { TORRENT_STATUS_TAG_COLORS } from '../utils/torrent';
 import { createRequestGuard } from '../utils/requestGuard';
 import { decisionReasonText } from '../utils/decisionReason';
 import { resourceDisplayTitle } from '../utils/resourceTitle';
+import { DOWNLOAD_STATUS_TAG_COLORS } from '../utils/requiredFields';
 import type {
   DashboardDownloadsData,
   DashboardOverviewData,
@@ -52,6 +53,7 @@ import type {
 import { resourcesApi } from '../api/channels';
 
 const { Title, Text } = Typography;
+const CreateTaskModal = lazy(() => import('../components/CreateTaskModal'));
 const OrganizePlanDrawer = lazy(() => import('../components/OrganizePlanDrawer'));
 const ResourceFilesDrawer = lazy(() => import('../components/ResourceFilesDrawer'));
 const ResourceCorrectionModal = lazy(() => import('../components/ResourceCorrectionModal'));
@@ -104,14 +106,18 @@ export default function Dashboard() {
   // Resource file listing drawer + parse-field correction modal, shared by
   // the decisions candidates and the confirmations rows.
   const [filesResourceId, setFilesResourceId] = useState<string | null>(null);
+  const [downloadResource, setDownloadResource] = useState<FileResource | null>(null);
   const [correctionResource, setCorrectionResource] = useState<FileResource | null>(null);
   const [selectedTodos, setSelectedTodos] = useState<Record<string, string[]>>({
     decision: [], confirmation: [], plan: [],
   });
   const [ignoringTodos, setIgnoringTodos] = useState(false);
   const overviewGuardRef = useRef(createRequestGuard());
+  const downloadsLoading = useRef(false);
   useEffect(() => {
-    const guard = overviewGuardRef.current;
+    // StrictMode replays setup after cleanup. A cancelled guard is terminal.
+    const guard = createRequestGuard();
+    overviewGuardRef.current = guard;
     return () => guard.cancel();
   }, []);
 
@@ -119,14 +125,15 @@ export default function Dashboard() {
     // Latest-request-wins: the 30s poll and manual refreshes (page changes,
     // confirm/skip actions) share this guard, so a slow stale response can
     // never overwrite a newer one; cancelled on unmount.
-    const token = overviewGuardRef.current.next();
+    const guard = overviewGuardRef.current;
+    const token = guard.next();
     const res = await dashboardApi.overview({
       decisionPage,
       confirmationPage,
       planPage,
       pageSize: TODO_PAGE_SIZE,
     });
-    if (!overviewGuardRef.current.isCurrent(token)) return;
+    if (!guard.isCurrent(token)) return;
     if (res.success) {
       setOverview(res.data);
       const decisionLastPage = Math.max(
@@ -149,8 +156,14 @@ export default function Dashboard() {
   }, [confirmationPage, decisionPage, planPage]);
 
   const fetchDownloads = useCallback(async () => {
-    const res = await dashboardApi.downloads();
-    if (res.success) setDownloads(res.data);
+    if (downloadsLoading.current) return;
+    downloadsLoading.current = true;
+    try {
+      const res = await dashboardApi.downloads();
+      if (res.success) setDownloads(res.data);
+    } finally {
+      downloadsLoading.current = false;
+    }
   }, []);
 
   // Static counts/todos are deliberately decoupled from live downloader RPC.
@@ -814,6 +827,11 @@ export default function Dashboard() {
                                 )}
                               </div>
                               <Space size={6} className="pending-resource-tags" wrap>
+                              {r.download_status && (
+                                <Tag color={DOWNLOAD_STATUS_TAG_COLORS[r.download_status]} style={{ margin: 0 }}>
+                                  {t(`status.${r.download_status}`)}
+                                </Tag>
+                              )}
                               {item.kinds.map((kind) => (
                                 <Tag color="orange" key={kind} style={{ margin: 0 }}>
                                   {t(`dashboard.confirmationKinds.${kind}`, { defaultValue: kind })}
@@ -838,12 +856,13 @@ export default function Dashboard() {
                             </div>
                             <div className="pending-resource-inspect">
                               <Button
-                                type="link"
-                                danger
                                 size="small"
-                                onClick={() => handleIgnoreTodos('confirmation', [r.id])}
+                                color="primary"
+                                variant="outlined"
+                                icon={<Download size={14} />}
+                                onClick={() => setDownloadResource(r)}
                               >
-                                {t('dashboard.ignore')}
+                                {t('dashboard.directDownload')}
                               </Button>
                               <Button
                                 type="link"
@@ -860,6 +879,14 @@ export default function Dashboard() {
                                 onClick={() => setCorrectionResource(r)}
                               >
                                 {t('resource.fullCorrection')}
+                              </Button>
+                              <Button
+                                type="link"
+                                danger
+                                size="small"
+                                onClick={() => handleIgnoreTodos('confirmation', [r.id])}
+                              >
+                                {t('dashboard.ignore')}
                               </Button>
                             </div>
                           </div>
@@ -1364,6 +1391,21 @@ export default function Dashboard() {
       </div>
 
       <Suspense fallback={null}>
+        {downloadResource && (
+          <CreateTaskModal
+            resourceId={downloadResource.id}
+            open
+            onClose={() => setDownloadResource(null)}
+            onCreated={() => {
+              void Promise.allSettled([fetchOverview(), fetchDownloads()]);
+            }}
+          >
+            <Text strong style={{ overflowWrap: 'anywhere' }}>
+              {downloadResource.title_raw || resourceDisplayTitle(downloadResource)}
+            </Text>
+            <Text type="secondary">{t('dashboard.directDownloadHint')}</Text>
+          </CreateTaskModal>
+        )}
         {planDrawerId && (
           <OrganizePlanDrawer
             planId={planDrawerId}

@@ -100,6 +100,48 @@ async def _create_resource(db_session_factory, ch_id, title_raw):
 
 
 class TestManualTaskCreate:
+    async def test_direct_download_keeps_original_confirmation(
+        self, client, setup, db_session_factory, mock_transmission,
+    ):
+        from app.models.file_resource import FileResource
+        from app.models.resource_file_assignment import ResourceFileAssignment
+
+        channel_id, downloader_id, _ = setup
+        rid = await _create_resource(db_session_factory, channel_id, "[G] Unidentified - 04")
+        async with db_session_factory() as db:
+            file_id = _uuid()
+            db.add(ResourceFileAssignment(id=file_id, resource_id=rid, file_path="Show.04.mkv", source="auto"))
+            await db.commit()
+
+        async def pending():
+            response = await client.get("/api/v1/dashboard/overview")
+            assert response.status_code == 200
+            return next(item for item in response.json()["data"]["pending_confirmations"]
+                        if item["resource"]["id"] == rid)
+
+        before = await pending()
+        assert "metadata_unlinked" in before["kinds"]
+        assert before["resource"]["has_download_task"] is False
+        response = await client.post("/api/v1/tasks", json={
+            "resource_id": rid, "downloader_id": downloader_id, "keep_seeding": True,
+        })
+        assert response.status_code == 201
+        task = response.json()["data"]
+        assert task["agent_id"] is None and task["file_resource_id"] == rid
+        assert task["keep_seeding"] is True and task["status"] == "downloading"
+        mock_transmission.add_torrent.assert_awaited_once()
+        after = await pending()
+        assert after["kinds"] == before["kinds"]
+        assert after["resource"]["has_download_task"] is True
+        assert after["resource"]["download_status"] == "downloading"
+        async with db_session_factory() as db:
+            resource = await db.get(FileResource, rid)
+            assert resource.confirmation_ignored_at is None
+            assert not resource.series_id and not resource.movie_id
+            assignment = await db.get(ResourceFileAssignment, file_id)
+            assert assignment.resource_id == rid and assignment.file_path == "Show.04.mkv"
+            assert not assignment.series_id and not assignment.movie_id
+
     async def test_create_success(self, client, setup, db_session_factory, mock_transmission):
         ch, dl, aid = setup
         rid = await _create_resource(db_session_factory, ch, "[G] ShowA - 01")

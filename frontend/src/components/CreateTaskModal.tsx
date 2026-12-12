@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Modal, Select, App, Tag, Empty, Typography, Switch } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { tasksApi } from '../api/tasks';
@@ -12,9 +12,10 @@ interface Props {
   open: boolean;
   onClose: () => void;
   onCreated?: () => void;
+  children?: ReactNode;
 }
 
-export default function CreateTaskModal({ resourceId, open, onClose, onCreated }: Props) {
+export default function CreateTaskModal({ resourceId, open, onClose, onCreated, children }: Props) {
   const { t } = useTranslation();
   const { message } = App.useApp();
   const [downloaders, setDownloaders] = useState<DownloaderInstance[]>([]);
@@ -25,16 +26,26 @@ export default function CreateTaskModal({ resourceId, open, onClose, onCreated }
 
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
     setDownloaderId(null);
     setKeepSeeding(false);
+    setDownloaders([]);
     setLoading(true);
     downloadersApi
       .list(1, 100)
       .then((res) => {
+        if (cancelled) return;
         if (res.success) setDownloaders(res.data || []);
+        else message.error(res.error?.message || t('tasks.loadDownloadersFailed'));
       })
-      .finally(() => setLoading(false));
-  }, [open]);
+      .catch(() => {
+        if (!cancelled) message.error(t('tasks.loadDownloadersFailed'));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [open, resourceId, message, t]);
 
   const handleDownloaderChange = (id: string) => {
     setDownloaderId(id);
@@ -43,6 +54,7 @@ export default function CreateTaskModal({ resourceId, open, onClose, onCreated }
   };
 
   const handleOk = async () => {
+    if (submitting) return;
     if (!resourceId || !downloaderId) {
       message.warning(t('tasks.selectDownloaderPlaceholder'));
       return;
@@ -55,12 +67,18 @@ export default function CreateTaskModal({ resourceId, open, onClose, onCreated }
         keep_seeding: keepSeeding,
       });
       if (res.success) {
-        message.success(t('tasks.createSuccess'));
+        if (res.data.status === 'error') {
+          message.warning(t('tasks.submitFailed'));
+        } else {
+          message.success(t('tasks.createSuccess'));
+        }
         onCreated?.();
         onClose();
       } else {
         message.error(res.error?.message || t('tasks.createFailed'));
       }
+    } catch {
+      message.error(t('tasks.createFailed'));
     } finally {
       setSubmitting(false);
     }
@@ -69,21 +87,25 @@ export default function CreateTaskModal({ resourceId, open, onClose, onCreated }
   return (
     <Modal
       open={open}
-      onCancel={onClose}
+      onCancel={() => { if (!submitting) onClose(); }}
       onOk={handleOk}
       title={t('tasks.createTask')}
       okText={t('common.create')}
       cancelText={t('common.cancel')}
       okButtonProps={{ disabled: !downloaderId }}
+      cancelButtonProps={{ disabled: submitting }}
       confirmLoading={submitting}
-      destroyOnClose
+      destroyOnHidden
       width={480}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {children}
         <Text type="secondary" style={{ fontSize: 12 }}>
           {t('tasks.selectDownloader')}
         </Text>
         <Select
+          aria-label={t('tasks.selectDownloader')}
+          disabled={loading || submitting}
           value={downloaderId}
           onChange={handleDownloaderChange}
           loading={loading}
@@ -108,9 +130,10 @@ export default function CreateTaskModal({ resourceId, open, onClose, onCreated }
         />
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12 }}>
           <Switch
+            aria-label={t('tasks.keepSeedingOnCompletion')}
             checked={keepSeeding}
             onChange={setKeepSeeding}
-            disabled={!downloaderId}
+            disabled={!downloaderId || submitting}
           />
           <Text>{t('tasks.keepSeedingOnCompletion')}</Text>
         </div>

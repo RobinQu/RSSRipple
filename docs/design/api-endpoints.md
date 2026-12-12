@@ -79,6 +79,8 @@ TOTP 秘钥与 Cookie 签名秘钥在首次启动时自动生成并持久化到 
 
 三个 `*_total` 均为对应待办的真实全量数，不受当前页 `page_size` 限制；三个页码相互独立，切换其中一个列表不会改变另两个列表的页位。Agent 决策总数与分页结果只计入候选数至少为 2 的有效多选一决策；`pending_decisions` 条目含 `agent_status`，Dashboard 据此在非 active 时禁用快捷确认，skip/ignore 与资源修订不受影响。文件资源确认总数与分页结果统一调用 Channel 确认策略计算，并排除 `confirmation_ignored_at` 非空的资源及存在无投递错误的 `ResourceReparseRequest` 的资源。
 
+`pending_confirmations[].resource` 包含与频道资源列表一致的 `has_download_task` 和 `download_status`。仅对当前页批量查询最新任务，已完成并整理的任务显示 `organized`。未下载时分别为 false 和 null。手动创建任务不会自动忽略待办或修改作品与文件指派。
+
 `pending_confirmations` 条目结构 `{resource, channel_name, work_title, work_ref, kinds, missing_fields}`：`work_title`/`work_ref` 为标题展示与跳转目标，按 互斥作品 FK（series/movie）→ 挂载合集（`collection_id`，对应 `/collections/:id`）→ 合集包 `resource_work_links` 首个关联作品（series 优先、season_number 升序、id 决胜） 的优先级取首个可用者，全空（未识别）则为 null（标题不可点击）。
 
 `untracked` 组：对每个下载器调用 `list_torrents`，筛选**未下载完成**（`is_finished=false` 且 `percent_done<1`——Transmission 对 stopped 的 100% 种子也报 `isFinished=false`，需双条件；不限传输状态，stopped/paused 的未完成种子同样属于未跟踪）且 torrent id 不属于任何非终态（pending/queued/downloading/paused）DownloadTask 的种子；下载器不可达时跳过（不影响整体响应）。其 task 条目 `task_id` 为合成值（`untracked-{downloader_id}-{torrent_id}`），`agent_*`/`channel_*` 为 null，附带 `downloader_id`/`downloader_name` 与原始种子状态 `status`（Transmission 枚举）；仅正在传输（downloading/download pending）的未跟踪种子计入 `active_download_count`。

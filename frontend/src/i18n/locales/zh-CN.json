@@ -102,6 +102,8 @@
     "noFilterConditions": "无过滤条件",
     "pendingPlans": "文件操作变更确认",
     "pendingConfirmations": "文件资源元数据确认",
+    "directDownload": "直接下载",
+    "directDownloadHint": "可先下载，稍后在整理计划中补全作品和文件关联。此操作会保留元数据待办。",
     "pendingItems": "待办事项",
     "noPendingHint": "暂无待办事项",
     "missingFields": "缺少必选字段：{fields}",
@@ -741,6 +743,8 @@
     "selectDownloaderPlaceholder": "请选择下载器实例",
     "noDownloaders": "暂无可用下载器",
     "createSuccess": "下载任务已创建",
+    "loadDownloadersFailed": "加载下载器列表失败",
+    "submitFailed": "任务已创建，但提交到下载器失败。请在下载器的任务列表中查看错误并重试。",
     "createFailed": "创建下载任务失败",
     "keepSeedingOnCompletion": "保持长期做种",
     "keepSeedingExtra": "本次任务可覆盖下载器默认设置；开启后完成后持续做种，整理仅允许硬链接或复制。"
@@ -1715,7 +1719,7 @@
     "classifyFailed": "分类失败",
     "selectLibrary": "选择媒体库",
     "audit": "审计时间线",
-    "editFileAssociations": "编辑文件关联",
+    "editFileAssociations": "编辑作品与文件关联",
     "associationsRefreshQueued": "文件关联已保存，正在后台刷新变更计划"
   },
   "metadataRefresh": {
