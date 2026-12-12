@@ -2239,3 +2239,69 @@ async def test_plan_for_notifications_sweeps_stale_staging_files(
     assert not orphan.exists()
     assert young.exists()
     assert normal.exists()
+
+
+@pytest.mark.parametrize("mode", ["ready", "duplicate", "disk_missing", "changed_size", "crash"])
+async def test_recover_frozen_partial_plan(db_session, tmp_path, monkeypatch, mode):
+    from app.models.resource_file_assignment import ResourceFileAssignment
+    from app.models.series import TVSeries
+    from app.services.resource_organize_refresh import recover_ready_notifications
+
+    db = db_session
+    root = tmp_path / "downloads"
+    lib = await _make_library(db, tmp_path / "lib")
+    await _make_rule(db, lib.id, TV_TEMPLATE, auto_execute=True)
+    series = TVSeries(id=_uuid(), title_cn="剧名", season_number=1)
+    db.add(series)
+    auto = Mock()
+    monkeypatch.setattr(organize_service, "schedule_auto_execute", auto)
+    for name in ["Show - 04.mkv", "Show - 04v2.mkv"][:2 if mode == "duplicate" else 1]:
+        _mkfile(root / name, 300)
+        files = [{"name": name, "size": 300}]
+        n = await _seed(db, _series_payload(str(root), files=files))
+        task = await db.get(DownloadTask, n.download_task_id)
+        resource = await db.get(FileResource, task.file_resource_id)
+        n.payload = {
+            **n.payload, "notification_id": n.id, "resource": {**n.payload["resource"], "id": resource.id},
+            "file_associations": {"version": 1, "items": [], "status": "partial"},
+        }
+        await db.commit()
+        assert (await plan_for_notifications(db, [n]))["failed"] == 1
+        resource.series_id = series.id
+        resource.season, resource.episode = 1, 4
+        video = ResourceFileAssignment(
+            resource_id=resource.id, series_id=series.id, season=1, file_path=name,
+            file_size=999, episode_start=4, episode_end=4,
+        )
+        db.add(video)
+        await db.commit()
+        if name == "Show - 04.mkv":
+            assert not await recover_ready_notifications(db)
+        video.file_size = 300
+        await db.commit()
+    if mode == "disk_missing":
+        (root / name).unlink()
+    if mode == "changed_size":
+        (root / name).write_bytes(b"replaced")
+    ready = await recover_ready_notifications(db)
+    await db.commit()
+    if mode == "crash":
+        db.expire_all()
+        ready = await recover_ready_notifications(db)
+    assert len(ready) == (2 if mode == "duplicate" else 1)
+    assert all(row.payload["file_associations"]["status"] == "complete" for row in ready)
+    await plan_for_notifications(db, ready)
+    plans = await _plans(db)
+    assert all(p.payload["file_associations"]["status"] == "complete" for p in plans)
+    assert not await recover_ready_notifications(db)
+    if mode in ("disk_missing", "changed_size"):
+        assert plans[0].status == "failed"
+        assert "partial" not in plans[0].error_message
+        if mode == "changed_size":
+            assert "大小不符" in plans[0].error_message
+    else:
+        assert all(p.status == "pending" and p.error_message is None for p in plans)
+    if mode in ("ready", "crash"):
+        auto.assert_called_once_with(plans[0].id)
+    else:
+        auto.assert_not_called()

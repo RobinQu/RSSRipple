@@ -538,6 +538,13 @@ async def bind_single_work_assignments(db: AsyncSession, resource: FileResource)
     """
     if getattr(resource, "batch_scope", None) == "franchise":
         return 0
+    if vars(resource).get("file_assignments"):
+        # Persist changed placements before refresh can discard them.
+        await db.flush()
+    if getattr(resource, "batch_scope", None) == "season" and resource.is_batch:
+        from app.services.listing_identity import reconcile_explicit_batch
+
+        await reconcile_explicit_batch(db, resource)
     work_type = "series" if resource.series_id else "movie" if resource.movie_id else None
     work_id = resource.series_id or resource.movie_id
     if work_type is None:
@@ -585,6 +592,8 @@ async def bind_single_work_assignments(db: AsyncSession, resource: FileResource)
     ):
         return 0
     if repair_existing and work_type == "series":
+        from app.services.season_resolution import explicit_seasons
+
         title_seasons = {
             value for value in (
                 season_from_title(title)
@@ -594,6 +603,11 @@ async def bind_single_work_assignments(db: AsyncSession, resource: FileResource)
                 )
             ) if value is not None
         }
+        if not resource.is_batch and resource.episode_confidence != "manual":
+            title_seasons.update(explicit_seasons(resource, [
+                row.file_path for row in resource.file_assignments
+                if (row.file_role or "episode") == "episode" and row.source == "auto"
+            ]))
         if title_seasons and title_seasons != {work.season_number}:
             return 0
     special_overrides = (
@@ -610,6 +624,9 @@ async def bind_single_work_assignments(db: AsyncSession, resource: FileResource)
     placement_changed = False
     special_changed = False
     by_path = {row.file_path: row for row in resource.file_assignments}
+    single_video = not resource.is_batch and sum(
+        (row.file_role or "episode") == "episode" for row in resource.file_assignments
+    ) == 1
     ordered_rows = sorted(
         resource.file_assignments,
         key=lambda row: (getattr(row, "file_role", None) or "episode") == "subtitle",
@@ -673,6 +690,19 @@ async def bind_single_work_assignments(db: AsyncSession, resource: FileResource)
             and row.season != target_season
         ):
             row.season = target_season
+            placement_changed = True
+        # A subsequent listing replay sees the absolute number again. Keep
+        # the verified local placement in the authoritative file graph.
+        if (
+            single_video and role == "episode" and work_type == "series"
+            and resource.episode_confidence == "reconciled"
+            and resource.episode and resource.absolute_episode
+            and row.season == resource.season == target_season
+            and row.episode_start == resource.absolute_episode
+            and row.episode_end in (None, row.episode_start)
+            and row.episode_start != resource.episode
+        ):
+            row.episode_start = row.episode_end = resource.episode
             placement_changed = True
         if (
             role == "episode"

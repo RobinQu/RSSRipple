@@ -279,9 +279,10 @@ _BATCH_PATTERNS: list[tuple[re.Pattern[str], int, int]] = [
     (re.compile(rf"S\d+\s*E(\d{{1,3}})\s*{_RANGE_DASH}\s*E?(\d{{1,3}})", re.IGNORECASE), 1, 2),
     # [01-12 合集] / [01~12 Fin] / [01-12] with batch keyword nearby
     (re.compile(
-        rf"\[\s*(\d{{1,3}})\s*{_RANGE_DASH}\s*(\d{{1,3}})\s*(?:合集|Batch|Fin|完结|全集|完整|Complete)?\s*\]",
+        rf"\[\s*(\d{{1,3}})\s*{_RANGE_DASH}\s*(\d{{1,3}})\s*(?:合集|Batch|Fin|完结|(?:TV)?全集|完整|Complete)?\s*\]",
         re.IGNORECASE,
     ), 1, 2),
+    (re.compile(rf"★\s*(\d{{1,3}})\s*{_RANGE_DASH}\s*(\d{{1,3}})\s*[(（]完[）)]"), 1, 2),
     # Bracket whose content *ends* in an episode range, even when the bracket
     # also holds title text: "[青春猪头少年不会梦到圣诞服女郎 01-13]".
     # Year pairs like "[2020-2021]" match the shape but are rejected by the
@@ -619,7 +620,7 @@ def detect_subtitle_langs(title: str | None) -> list[str]:
 _LEADING_BRACKETS_RE = re.compile(r"^(?:\s*[\[【][^\]】]*[\]】])+")
 # Episode tail " - 42 ..." and any trailing [tech]/(tech) block, used to
 # isolate the work-name segment(s) from a raw title.
-_EPISODE_TAIL_RE = re.compile(r"\s*-\s*\d+\b.*$")
+_EPISODE_TAIL_RE = re.compile(r"\s*(?:-\s*\d+\b|第\s*\d{1,3}\s*[话話集]).*$")
 _TRAILING_TECH_RE = re.compile(r"\s*[\[【(（].*$")
 _BILINGUAL_SPLIT_RE = re.compile(r"\s*[/／]\s*")
 _CJK_LATIN_BOUNDARY_RE = re.compile(
@@ -669,7 +670,7 @@ _SPECIAL_EPISODE_RE = re.compile(
     re.IGNORECASE,
 )
 _BRACKET_EPISODE_RE = re.compile(
-    r"\[(\d{1,3})(?:v\d+|[a-z])?\]", re.IGNORECASE
+    r"\[(?![248]K\]|\d{3}[pi]\])(\d{1,3})(?:v\d+|[a-z])?\]", re.IGNORECASE
 )
 _FB_SEASON_SUFFIX_RE = re.compile(r"\bSeason\s*(\d{1,2})\b", re.IGNORECASE)
 _FB_SEASON_ORDINAL_RE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)\s+Season\b", re.IGNORECASE)
@@ -728,7 +729,9 @@ _RELEASE_TECH_RE = re.compile(
     r"blu-?ray|remux|h\.?26[45]|hevc|avc|av1|x26[45]|hdr|sdr|multi|ai)\b)",
     re.IGNORECASE,
 )
-_RELEASE_EPISODE_RE = re.compile(r"\s+(?:-\s*)?S\d{1,2}E\d{1,3}(?:~\d{1,3})?\b", re.IGNORECASE)
+_RELEASE_EPISODE_RE = re.compile(
+    r"\s+(?:(?:-\s*)?S\d{1,2}E\d{1,3}(?:~\d{1,3})?|\-\s*\d{1,3}v\d+)\b", re.IGNORECASE,
+)
 _RELEASE_COMPLETE_RE = re.compile(r"\s+-?\s*S\d{1,2}\s+Complete\b.*$", re.IGNORECASE)
 _RELEASE_VOLUME_RE = re.compile(r"\s+Vol\.?\s*\d+(?:\s*[~\-–]\s*\d+)?\s*$", re.IGNORECASE)
 
@@ -746,6 +749,9 @@ def extract_release_title(title_raw: str | None) -> str | None:
     text = re.sub(r"[\u200b-\u200d\ufeff]", "", text).strip()
     text = _VIDEO_EXTENSION_RE.sub("", text)
     text = re.sub(r"_(?:TVSP|TV)$", "", text, flags=re.IGNORECASE)
+    variants, _ = _structured_release(text)
+    if variants:
+        return strip_season_from_title(variants[0])
     text = re.sub(
         r"^\s*\d+\s*(?:yrs?|years?)\s+ago\s*-\s*", "", text,
         flags=re.IGNORECASE,
@@ -803,6 +809,8 @@ def extract_episode_fallback(title_raw: str) -> tuple[int | None, int | None]:
     if m:
         return int(m.group(2)), int(m.group(1))
     m = _BRACKET_EPISODE_RE.search(title_raw)
+    if not m:
+        m = _KANJI_EPISODE_RE.search(title_raw)
     episode = int(m.group(1)) if m else None
     season = None
     m = _FB_SEASON_SUFFIX_RE.search(title_raw)
@@ -949,6 +957,52 @@ def _has_bracket_leak(value: Any) -> bool:
     return value is not None and ("[" in str(value) or "]" in str(value))
 
 
+_NEW_SHOW_RE = re.compile(r"★\s*\d{1,2}\s*月新番\s*★")
+_BRACKET_BLOCK = re.compile(r"[\[【]([^\]】]+)[\]】]")
+_NUMBER_BLOCK = re.compile(r"\d{1,3}(?:v\d+|\s*[-~～–]\s*\d{1,3}.*)?", re.IGNORECASE)
+_RELEASE_TAG = re.compile(
+    r"\d{4}|[248]K|\d{3,4}p|S\d{1,2}|WEB[- ]?(?:DL|Rip)|BDRip|AVC|HEVC|"
+    r"国漫|國漫|新番|简体|繁体|GB|BIG5|CHS|CHT|[^\s]*字幕组", re.IGNORECASE,
+)
+
+
+def _structured_release(raw: str) -> tuple[list[str], int | None]:
+    """Recover work names where stripping all brackets loses the title."""
+    raw = _NEW_SHOW_RE.sub("", raw).strip()
+    if re.search(r"[|｜❘]", raw):
+        # Each translation carries its own episode. A pack separator or a
+        # number in just one translation is not sufficient evidence.
+        body = _LEADING_BRACKETS_RE.sub("", raw)
+        parts = re.split(r"[|｜❘]", _TRAILING_TECH_RE.sub("", body))
+        matches = [re.fullmatch(r"(.+?)\s+(\d{1,3})(?:v\d+)?", p.strip()) for p in parts]
+        numbers = {int(m[2]) for m in matches if m}
+        if len(matches) > 1 and all(matches) and len(numbers) == 1:
+            return [m[1].strip() for m in matches], numbers.pop()
+
+    star = re.match(r"^[^★]*字幕[组組]★([^★]+)★\d", raw)
+    if star:
+        return re.split(r"(?<=[一-鿿])\s+(?=[A-Za-z])", star[1].strip(), maxsplit=1), None
+
+    # A release group, then title blocks followed by a numbered block.
+    prefix = _LEADING_BRACKETS_RE.match(raw)
+    if prefix:
+        titles = []
+        for block in _BRACKET_BLOCK.findall(prefix[0])[1:]:
+            block = block.strip()
+            if _NUMBER_BLOCK.fullmatch(block):
+                if titles:
+                    return titles, None
+                break
+            if block and not _RELEASE_TAG.fullmatch(block):
+                titles.extend(s for s in _BILINGUAL_SPLIT_RE.split(block) if s)
+        body = _EPISODE_TAIL_RE.sub("", raw[prefix.end():]).strip()
+        pair = re.fullmatch(r"(.+第[一二三四五六七八九十\d]+季)\s+([A-Za-z].+Season\s*\d+)", body, re.IGNORECASE)
+        if pair and season_from_title(pair[1]) == season_from_title(pair[2]):
+            episode = _DASH_EPISODE_RE.search(raw)
+            return list(pair.groups()), int(episode[1]) if episode else None
+    return [], None
+
+
 def _title_core_segments(title_raw: str) -> list[str]:
     """Split a raw title into its work-name variant segments.
 
@@ -990,15 +1044,22 @@ def normalize_parsed_fields(title_raw: str | None, parsed: dict) -> dict:
     if not title_raw:
         return out
 
-    segments = _title_core_segments(title_raw)
+    structured, inline_episode = _structured_release(title_raw)
+    segments = structured or _title_core_segments(title_raw)
     cjk_seg = next((s for s in segments if _CJK_RE.search(s)), None)
     lat_seg = next(
         (s for s in segments if _ASCII_ONLY_RE.fullmatch(s) and _LATIN_RE.search(s)),
         None,
     )
     bilingual_title = cjk_seg is not None and lat_seg is not None
-    cn_leaked = _has_bracket_leak(out.get("title_cn"))
-    en_leaked = _has_bracket_leak(out.get("title_en"))
+
+    def needs_repair(value):
+        return _has_bracket_leak(value) or bool(structured and (
+            not value or value == title_raw or re.search(r"[★|｜❘]", str(value))
+        ))
+
+    cn_leaked = needs_repair(out.get("title_cn"))
+    en_leaked = needs_repair(out.get("title_en"))
     if not out.get("title_cn") and cjk_seg:
         # Some feeds provide no title mapping at all. Recover the obvious CJK
         # work-name prefix from the cleaned release title; an adjacent latin
@@ -1022,7 +1083,7 @@ def normalize_parsed_fields(title_raw: str | None, parsed: dict) -> dict:
         # Prefer the latin variant for search_title: series.title_en is the
         # romanized name local matching keys on, and bilingual titles bury the
         # searchable name in a later " / " segment.
-        if bilingual_title or cn_leaked or en_leaked:
+        if not structured or needs_repair(out.get("search_title")):
             out["search_title"] = lat_seg or cjk_seg or out.get("search_title")
 
     if not out.get("resolution"):
@@ -1067,6 +1128,13 @@ def normalize_parsed_fields(title_raw: str | None, parsed: dict) -> dict:
 
     # Episode/season fallbacks (bracket "[03]", SxxExx, "Season 3", 第N季) —
     # the per-channel episode regexes typically only cover the "- NN" form.
+    # A channel regex like (?:S|第)(\d+) also captures 第09集. Only
+    # invalidate that exact leak, preserving independent mapped values.
+    marker = _KANJI_EPISODE_RE.search(title_raw)
+    if marker and out.get("season") == int(marker[1]):
+        out["season"] = None
+    if inline_episode is not None and out.get("episode") is None:
+        out["episode"] = inline_episode
     if out.get("episode") is None or out.get("season") is None:
         fb_episode, fb_season = extract_episode_fallback(title_raw)
         if out.get("episode") is None and fb_episode is not None:

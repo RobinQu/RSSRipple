@@ -443,6 +443,14 @@ async def apply_resource_listing(
     report = await asyncio.to_thread(analyze_torrent_files, files)
     await apply_torrent_report(db, resource, report, channel, strict=publish)
     await db.flush()
+    if (
+        publish and not manual_shape and channel and channel.metadata_agent_enabled
+        and not resource.series_id and (resource.collection_id or resource.metadata_failure_type)
+    ):
+        from app.services.metadata_agent import get_agent
+
+        await db.refresh(resource, ["work_links"])
+        await get_agent().recover_listing_identity(resource, db)
     if not manual_shape:
         await bind_single_work_assignments(db, resource)
     if publish and not manual_shape:

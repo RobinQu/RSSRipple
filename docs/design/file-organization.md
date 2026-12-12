@@ -281,6 +281,8 @@ class OrganizeAuditEntry(Base):
    - 清理为 best-effort，失败只记日志不改写计划状态。`keep_seeding=true` 任务只允许 hardlink/copy：规划/重建/预览/人工分类都把命中的 move 规则钳制为 hardlink（copy 规则保持 copy），执行器跳过历史遗留 move 计划的 movedir 与源目录清理；hardlink 跨设备失败仍明确报错，绝不静默退化为 copy。正常任务仍可 move 并在成功后删种。自动/人工删除任务仍由显式任务 API 驱动。
    - **媒体服务器刷新**（三种 file_op 一致）：经 `Library → MediaServerInstance` 寻址（天然支持多服务器/多类型），按 adapter 分 type——Plex 优先**按触及目录 partial refresh**（`GET /library/sections/{section_key}/refresh?path=...`），失败或不适用退整库刷新；Emby/Jellyfin 走对应 refresh 端点。服务器停用/未配置/刷新失败一律 best-effort：只记日志，不改写计划状态。
 
+**关联恢复后的重建**。通知 tick 除补扫无计划的通知外，还会按[冻结清单和当前指派](notifications.md#迟到关联与冻结快照)修复关联不完整且无操作行的失败计划。恢复时复核磁盘相对路径和大小，非排除项须齐全，拒绝已有目标。仍有磁盘、模板等错误时，使用版本条件更新失败计划的快照和错误，保留实际原因，避免反复处理旧的关联错误。重建成功后如有同作品、同季同集的其他已完成下载仍有 pending、failed 或 running 计划，保留待确认并在重建审计写入 `competing_episode=true`，不自动挑选版本。其余计划继续服从规则的 `auto_execute`、分类、保种和执行器门禁。
+
 **未执行计划的刷新（replan）**：pending/failed 计划的语义是「按当前规则与库绑定待执行」，因此两类时机都会触发重建（共用 `_rebuild_plan`：人工指定的 library/category 沿用，其余按当前规则 first-match 重路由、op 目标重渲染；done/running/cancelled 不动）：
 
 1. **通知 regenerate**（快照变化）：notify tick / 手动重新生成消费到 payload 已变的通知时自动重建（上方链路）。

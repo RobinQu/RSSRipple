@@ -1515,3 +1515,59 @@ async def test_regenerate_resource_replan_failure_propagates(
 
     with pytest.raises(RuntimeError, match="boom"):
         await regenerate_resource_notifications(db_session, seed.resource.id)
+
+
+async def test_incomplete_listing_retry_recovers_once_without_duplicate_notifications(
+    db_session, seed, monkeypatch,
+):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+
+    from app.models.notification_build_failure import NotificationBuildFailure
+    from app.services import notification_build as build
+
+    task_id = seed.task.id
+    now = utcnow()
+    monkeypatch.setattr(build, "utcnow", lambda: now)
+    broken = AsyncMock(side_effect=ValueError("temporary listing error"))
+    monkeypatch.setattr(build, "create_notification_for_task", broken)
+    assert not await build.build_task_notifications([task_id, "missing"])
+    assert not await build.build_task_notifications([task_id])
+    broken.assert_awaited_once()
+    failure = await db_session.scalar(select(NotificationBuildFailure))
+    assert failure.download_task_id == task_id
+    assert failure.attempt_count == 1
+    assert failure.next_attempt_at == now + timedelta(seconds=30)
+    now = failure.next_attempt_at
+    monkeypatch.setattr(build, "create_notification_for_task", create_notification_for_task)
+    [notification_id] = await build.build_task_notifications([task_id])
+    await build._record_failure(task_id, "late failure")
+    assert not await build.build_task_notifications([task_id])
+    assert await db_session.scalar(select(NotificationBuildFailure.id)) is None
+    assert (await db_session.scalars(select(DownloadNotification.id))).all() == [notification_id]
+
+
+async def test_recovery_requires_unchanged_task_and_manifest(db_session, seed):
+    from app.services.notify_service import _load_resource
+    from app.services.resource_organize_refresh import ready_snapshot
+
+    notification, _ = await create_notification_for_task(db_session, seed.task)
+    await db_session.commit()
+    resource = await _load_resource(db_session, seed.resource.id)
+    frozen = notification.payload
+    files = frozen["files"]
+    assert files
+    for change in (
+        {"notification_id": "other"},
+        {"task": {**frozen["task"], "download_task_id": "other"}},
+        {"task": {**frozen["task"], "download_dir": "/other"}},
+        {"task": {**frozen["task"], "keep_seeding": True}},
+        {"resource": {**frozen["resource"], "id": "other"}},
+        {"files": [files[0], files[0]]},
+        {"files": [{"name": files[0]["name"], "size": 0}]},
+    ):
+        notification.payload = {**frozen, **change}
+        assert ready_snapshot(notification, seed.task, resource, seed.agent) is None
+    notification.payload = frozen
+    resource.episode_confidence = "ambiguous"
+    assert ready_snapshot(notification, seed.task, resource, seed.agent) is None

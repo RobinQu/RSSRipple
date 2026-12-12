@@ -142,10 +142,12 @@ fetch_channel_resources(channel, db)
 其他约定：
 - 单字段提取异常只记 debug 日志并置该字段为 None，不影响其他字段。
 - `_postprocess_parsed` 把 `resolution` 统一为正则化小写 `Np` 形式（`"1080P"`→`"1080p"`；`"1920x1080"` 等原样保留）。
-- `normalize_parsed_fields(title_raw, parsed)` 对 LLM 生成的 field_mapping 常见 regex miss 做**保守修复**：仅当 `title_cn`/`title_en` 泄漏方括号（多 bracket 标题只剥离了首个 `[...]`）时，从 raw title 重切作品名分段回填（`search_title` 优先取 latin 段）；并只在 tech 字段（resolution/source/video_codec/audio_codec/container）为 None 时从 raw title 补齐。已干净解析的资源不受影响。字幕组规范字段为 `subtitle_groups` 列表；联合发布先按连接符拆候选，无法由已注册名称确定时保留原值并标记 unresolved，再由受约束 judge 选择候选，确认结果自动登记映射表。
+- `normalize_parsed_fields(title_raw, parsed)` 对 LLM 生成的 field_mapping 常见 regex miss 做**保守修复**：当标题字段为空、带方括号或混入新番标记时，从原始标题重切作品名分段回填，保留已有干净映射。支持 `★10月新番★[中文 / English][10]`、多标题块、星号分段和各段集号相同的竖线多语标题；并只在 tech 字段（resolution/source/video_codec/audio_codec/container）为 None 时从 raw title 补齐。已干净解析的资源不受影响。字幕组规范字段为 `subtitle_groups` 列表；联合发布先按连接符拆候选，无法由已注册名称确定时保留原值并标记 unresolved，再由受约束 judge 选择候选，确认结果自动登记映射表。
 - 同模块的 `extract_episode_fallback` 提供 episode/season 通用回退（`normalize_parsed_fields` 在 episode/season 为 None 时调用）：覆盖方括号集号 `[NN]`（限 1-3 位数字，允许发布变体后缀 `[01a]`/`[02v2]`，`[1080p]`/`[2026]` 不误判）、`SxxExx`、`Season N`、`N(st|nd|rd|th) Season`（如 "2nd Season"）、`S N`、`第N季`（含中文数字）。版本/字母后缀不写入集号，仅保留数值集号，且不参与去重。各频道 field_mapping 的 episode 正则通常只覆盖 `- NN` 形式，该回退保证 fansub 方括号编号在抓取期即可解析；存量修复见 `scripts/repair_episode_parse.py`。字幕组仍以标题/频道映射为第一来源；通用标题回退支持 `[Group]`、`【Group】`、`［Group］` 三种开头括号且不覆盖已有值。标题没有结果时，torrent 文件清单富化阶段调用 `extract_subtitle_group_from_filename` 识别海外发布常见的 `...-GROUP.mkv`/`...[GROUP].mkv` 尾缀，过滤纯数字和 codec/source 技术词，并且只有整份 torrent 得到唯一一致组名时才回填 `FileResource.subtitle_group`。
 - 对已关联 TV 单文件资源，torrent 清单中的确定性文件名集号（包括 `[01a]`）还会回写资源级 `season/episode`（`episode_confidence=raw`）；电影和音频资源不套用该规则。缺 `search_title` 的重试资源先经 `extract_release_title` 做保守发布名清理（重复 HTML entity 解码、点分拉丁标题、明确年份/季集/技术尾缀），缺 `resolution` 同步重解析；已有字段不覆盖。发行年优先方括号标记，否则取最后一个不晚于当前年 +2 的独立年份，避免 `Blade Runner 2049 2017` 把作品名中的 2049 当成发行年；无可靠发行年或纯数字作品名（如 `1984`）保留标题 token。
 - 同模块还提供抓取期预解析器：`detect_batch`（合集识别；除既有集数区间/批次关键字/整碟季包规则外，含整季标记 `全N季`（全+汉字/阿拉伯数字+季，如"全六季"）与 `N-M季`（如"1-6季"）——`季` 后缀强制，"全12话"/年份对 `[2020-2024]` 不误判；`detect_season_span` 返回覆盖季集合（全N季→1..N），抓取管线据此落 `batch_scope="multi_season"` + `batch_seasons`；明确的 `Season N - NN`/`S0N - NN` 单集分隔形态优先排除，不把季号与集号误读为集数范围，`Season N - 03-12` 等真实范围仍识别）、`detect_absolute_episode`（`NN(MM)` 双标记提取）、`detect_subtitle_langs`（字幕语言 BCP-47 标签）、`strip_season_from_title`（去尾部季后缀，含 Stage 序数/序数词后缀——" Second Stage"/" 2nd Stage"/" Final Stage" 同样剥离，两级标题兜底与 bangumi `_autolink_subject` 基础名比对据此对 Stage 命名生效），语义详见 data-models.md 的合集与集号 reconciliation 章节。共享季标记入口 `_season_marker`（`season_from_title` 与 `extract_season_episode_from_path` 共用）另识别英文序数 Stage 季标记（`(first|second|…|tenth) Stage` → 1..10，兼容 `2nd Stage` 数字序数；**"Final Stage" 刻意不映射季号**——词面推不出季号，猜错比不猜糟）。
+
+频道正则把「第09集」的 9 同时写入季号时，清除该季号并重新检查独立的季标记。「第N话/話/集」可以补集号，`[4K]`、`[720p]` 等技术标签不能补集号。范围支持 `[01-30TV全集]` 和 `★01~12(完)`。无名称磁链解析出真实发布名时，还会补齐分辨率、音视频编码、来源、容器和标题年份。真实解析值可替换同字段的频道默认值并清除默认来源，保留非默认的已有值。
 
 ### 频道必填字段默认值
 
@@ -753,6 +755,19 @@ Mock downloader 面向本地开发和自动化测试；生产环境应使用 `tr
 验收入口为 `tests/integration/metadata_corpus/`，由现有单节点/分布式 Compose 的集成收集执行，共享导出/回放工具保留在 `tests/metadata_corpus/`。Fast Gate 和发布前门禁也运行相同离线用例。审核报告写入 `CORPUS_REPORT_DIR` 而非 fixture，逐场景异常与语义差异随 JUnit 上传；分布式使用独立 `metadata_corpus_test` 库，不读写 HTTP app 测试库。真实 LLM 评测需显式执行，不属于默认集成运行。
 
 `tests/metadata_corpus` 与 `scripts/metadata_corpus.py` 提供版本化作品库/torrent 测试集：原始输入、源证据、生产候选答案和独立审核答案分离，禁止把生产关联直接注入冷库。传输层冻结外部源与 LLM 响应，严格校验请求指纹/消费次数并禁止未录制联网；真实 LLM 三轮评测单独执行，外部 metadata 源仍冻结。重建走真实抓取与匹配服务，核验季作品/合集/文件指派/Channel 门禁及可选下载派发，数据库与缓存全部隔离。CI 同时检查全量可用 torrent 的冻结清单与已审核语义场景；待审核或缺证据资源不冒充通过。当前覆盖范围、录制审核流程与限制见 [测试说明](../testing/metadata-corpus.md)。
+
+### 依据本地文件清单恢复作品
+
+- `WorkTitleIndex` 收录已成功匹配的单作品资源别名。资源同时携带季作品和所属合集时，季号与合集都须吻合。排除解析失败、集号歧义、异作链接、跨季包及占位或带标签的别名。归一化后有多个归属的键不参与投票，能识别的键必须指向同一作品。已知年份冲突或季号冲突时跳过本地快捷匹配。
+- 来源未命中、仅挂合集或持久化清单迟到时，`recover_tv_from_listing` 核对正片的作品名、季标记、集号与已验证季作品的集数。单集须有唯一正片，单季包须连续、无重复且与已知边界一致。仅挂合集时文件名本身须命中，已有成员的其他合集禁止跨越。原判 `non_work` 额外要求正片名带明确季集标记。保留人工映射、人工或 LLM 指派以及已有的具体作品链接。
+- 明示单季的合集可用存量清单复核旧自动关联。所有正片都必须明示同一季，集号连续，作品须是当前合集对应季的唯一成员，旧链接不得跨合集。至少有两个根目录正片时，独立的「迷你动画」「迷你動畫」「ミニアニメ」目录按花絮处理。仅含这些短片的种子仍正常解析。作品、文件指派、季范围和链接同事务修正，仍用 `batch_coverage` 判定派发资格。
+- 单集先有清单后有作品时，允许从唯一且无冲突的自动正片指派补集号。绝对集号已核实为季内编号时，重放清单须保留季内指派和范围，资源仍保留 `absolute_episode`。
+
+### 历史待确认项的本地预检
+
+在应用容器运行 `uv run --no-project python -m scripts.recover_resource_confirmations`。脚本只处理仪表盘仍待确认的资源和已完成任务中因关联不完整而失败的整理计划。手工下载频道按设计不进元数据待办，但可按失败计划恢复，原忽略标记不变。脚本用本地数据重算关联，按当前规则在磁盘预检，列出重复目标和剩余待确认数。默认回滚，不调用外部来源或执行整理。核对结果后加 `--apply` 提交元数据及发布事件。工作进程按下面的通知恢复流程重建计划，开启自动执行的规则可移动文件。
+
+仅在已核实特定 Bangumi 条目被「第N集」污染季号时使用 `--repair-season-leak SERIES_ID`。要求唯一季作品、原始集标记与错误季号相等、另有标题和文件名一致的 S01E 证据，所有关联均为同作品的自动单集，且无人工字段、人工映射、异作或冲突季证据。修正季作品时同步其 Episode、资源及文件指派，不创建或合并作品。条件不足时跳过。
 
 ### Torrent 文件关联的抓取期收敛与遗留回填
 

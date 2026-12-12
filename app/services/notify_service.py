@@ -294,28 +294,34 @@ def build_payload(
     return payload
 
 
+def snapshot_options():
+    """All relationships read by build_payload, for individual or batched loads."""
+    return (
+        selectinload(FileResource.series).selectinload(TVSeries.episodes),
+        selectinload(FileResource.series).selectinload(TVSeries.collection),
+        selectinload(FileResource.movie).selectinload(Movie.collection),
+        # 资源级合集（franchise 包）进快照供 organize 规则 DSL 求值。
+        selectinload(FileResource.collection),
+        selectinload(FileResource.file_assignments),
+        selectinload(FileResource.work_links),
+        selectinload(FileResource.work_links)
+        .selectinload(ResourceWorkLink.series)
+        .selectinload(TVSeries.episodes),
+        selectinload(FileResource.work_links)
+        .selectinload(ResourceWorkLink.series)
+        .selectinload(TVSeries.collection),
+        selectinload(FileResource.work_links)
+        .selectinload(ResourceWorkLink.movie)
+        .selectinload(Movie.collection),
+    )
+
+
 async def _load_resource(db, file_resource_id: str) -> FileResource | None:
     stmt = (
         select(FileResource)
         .where(FileResource.id == file_resource_id)
-        .options(
-            selectinload(FileResource.series).selectinload(TVSeries.episodes),
-            selectinload(FileResource.series).selectinload(TVSeries.collection),
-            selectinload(FileResource.movie).selectinload(Movie.collection),
-            # 资源级合集（franchise 包）进快照供 organize 规则 DSL 求值。
-            selectinload(FileResource.collection),
-            selectinload(FileResource.file_assignments),
-            selectinload(FileResource.work_links),
-            selectinload(FileResource.work_links)
-            .selectinload(ResourceWorkLink.series)
-            .selectinload(TVSeries.episodes),
-            selectinload(FileResource.work_links)
-            .selectinload(ResourceWorkLink.series)
-            .selectinload(TVSeries.collection),
-            selectinload(FileResource.work_links)
-            .selectinload(ResourceWorkLink.movie)
-            .selectinload(Movie.collection),
-        )
+        .options(*snapshot_options())
+        .execution_options(populate_existing=True)
     )
     return (await db.execute(stmt)).scalar_one_or_none()
 
@@ -386,6 +392,11 @@ async def _build_snapshot(
 
         title_changed = apply_torrent_name_title(resource, listing.name)
         await apply_resource_listing(db, resource, listing.files)
+        if listing.files:
+            # A binding can change the work FK and link table during this
+            # transaction. Snapshot the same graph a fresh reader would see.
+            await db.flush()
+            resource = await _load_resource(db, task.file_resource_id)
         if title_changed:
             # The downloader supplied the resolved torrent name after the
             # original (placeholder-title) metadata attempt had already

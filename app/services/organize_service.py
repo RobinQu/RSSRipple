@@ -390,6 +390,8 @@ def _collect_and_plan(
     rules: list[Any],
     libraries: dict[str, Any],
     category: str | None,
+    *,
+    recovered: bool = False,
 ) -> OrganizePlanResult:
     """收集磁盘文件 + 调 build_plan（同步段，线程中运行）。
 
@@ -398,10 +400,24 @@ def _collect_and_plan(
     回收站 movedir 判定。
     """
     disk_files = _collect_files(payload, downloader)
-    return build_plan(
+    if recovered:
+        # Never interpret a partial directory or changed download as the
+        # frozen task's complete manifest. Padding may be absent on disk.
+        sizes = {f["name"]: f["size"] for f in validate_manifest(payload.files or [])}
+        actual = {file.rel: file.size for file in disk_files}
+        required = {
+            item.file_path for item in payload.file_associations.items
+            if item.file_role != "excluded"
+        }
+        if not required <= actual.keys() or any(sizes.get(k) != v for k, v in actual.items()):
+            raise PlanError("磁盘文件与原下载清单的路径或大小不符，无法自动恢复整理")
+    result = build_plan(
         payload, disk_files, rules, libraries,
         category=category, source_dir=_scoped_source_dir(payload, downloader),
     )
+    if recovered and any(op.dst and os.path.lexists(op.dst) for op in result.ops):
+        raise PlanError("目标已存在，无法自动恢复整理")
+    return result
 
 
 
@@ -599,6 +615,30 @@ async def _plan_one(
     return "uncategorized" if result.uncategorized else "planned"
 
 
+async def _competing_episode(db, payload: NotificationPayload) -> bool:
+    """Two releases can render to the same path before either one moves."""
+    from app.models.file_resource import FileResource
+
+    resource = payload.resource
+    if not resource or resource.is_batch or not resource.episode or not payload.work or not payload.work.series_id:
+        return False
+    other = await db.scalar(
+        select(OrganizePlan.id)
+        .join(DownloadNotification, DownloadNotification.id == OrganizePlan.notification_id)
+        .join(DownloadTask, DownloadTask.id == DownloadNotification.download_task_id)
+        .join(FileResource, FileResource.id == DownloadTask.file_resource_id)
+        .where(
+            OrganizePlan.status.in_(("pending", "failed", "running")),
+            DownloadNotification.id != payload.notification_id,
+            DownloadTask.status == "completed",
+            FileResource.series_id == payload.work.series_id,
+            FileResource.season == resource.season,
+            FileResource.episode == resource.episode,
+        ).limit(1)
+    )
+    return other is not None
+
+
 async def _rebuild_plan(
     db,
     plan: OrganizePlan,
@@ -617,6 +657,11 @@ async def _rebuild_plan(
     """
     expected_revision = plan.revision
     payload = NotificationPayload.model_validate(notification.payload)
+    recovered = (
+        plan.status == "failed"
+        and (plan.payload.get("file_associations") or {}).get("status") in ("partial", "unavailable")
+        and payload.file_associations is not None and payload.file_associations.status == "complete"
+    )
     keep_seeding = await _resolve_keep_seeding(db, payload)
     planning_rules = _restrict_rules_for_keep_seeding(
         rules, keep_seeding=keep_seeding
@@ -642,9 +687,21 @@ async def _rebuild_plan(
         else:
             use_rules = planning_rules
         result = await asyncio.to_thread(
-            _collect_and_plan, payload, downloader, use_rules, libraries, category
+            _collect_and_plan, payload, downloader, use_rules, libraries, category,
+            recovered=recovered,
         )
     except PlanError as e:
+        # A rejected association-only plan never had operations. Record the
+        # actual remaining blocker instead of retrying a stale error forever.
+        if recovered and not await db.scalar(
+            select(OrganizePlanOp.id).where(OrganizePlanOp.plan_id == plan.id).limit(1)
+        ) and await reserve_revision(
+            db, plan, expected_revision=expected_revision, config_revision=config_revision,
+            states=("failed",), payload=notification.payload, error_message=str(e)[:2048],
+        ):
+            _audit(db, plan.id, "plan_failed", {"notification_id": notification.id, "error": str(e)})
+            await db.commit()
+            return "failed"
         logger.error(
             "[organize] 计划 %s 重建失败（保留旧计划）：%s", plan.id, e
         )
@@ -688,17 +745,20 @@ async def _rebuild_plan(
     plan.payload = notification.payload
     plan.status = "pending"
     plan.error_message = None
+    competing = bool(getattr(result.rule, "auto_execute", False)) and await _competing_episode(db, payload)
     _audit(
         db, plan.id, "plan_rebuilt",
         {
             "notification_id": notification.id,
             "ops": len(result.ops),
             "uncategorized": result.uncategorized,
+            "competing_episode": competing,
         },
     )
     await db.commit()
     await _persist_torrent_cache(pending_cache)
-    _maybe_auto_execute(plan.id, result)
+    if not competing:
+        _maybe_auto_execute(plan.id, result)
     return "rebuilt"
 
 

@@ -442,6 +442,10 @@ async def _process_resource_metadata_once(
                         "franchise resource %s",
                         resource.id,
                     )
+                if metadata_result is not None and not resource.series_id and (
+                    resource.metadata_failure_type or resource.collection_id
+                ):
+                    await get_agent().recover_listing_identity(resource, task_db)
                 # Every metadata path converges here.  Run the DB-backed
                 # sibling-history policy after linking as a final safety
                 # net, including cached and force-refresh agent paths.
@@ -995,6 +999,7 @@ async def reconcile_stale_raw_episodes(
         if apply_episode_reconcile(r, smap):
             changed_ids.append(r.id)
     if changed_ids:
+        from app.services.batch_content_analysis import bind_single_work_assignments
         from app.services.resource_publication import publish_resource
 
         changed = set(changed_ids)
@@ -1002,6 +1007,7 @@ async def reconcile_stale_raw_episodes(
         for row in sorted(resources, key=lambda row: (row.channel_id, row.id)):
             if row.id in changed:
                 await require_execution_ownership()
+                await bind_single_work_assignments(db, row)
                 await publish_resource(db, row.id, kind="metadata")
         await require_execution_ownership()
         await db.commit()

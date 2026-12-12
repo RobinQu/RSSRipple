@@ -398,6 +398,7 @@ async def test_magnet_late_success_preserves_http_cache_winner(
     from app.database import async_session_factory
     from app.models.file_resource import FileResource
 
+    monkeypatch.setattr(mr.settings, "torrent_cache_dir", str(tmp_path))
     resource = await _make_magnet_resource(db_session, sample_channel.id)
     attempt_id = str(uuid.uuid4())
     resource.magnet_resolve_attempt_id = attempt_id

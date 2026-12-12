@@ -816,6 +816,15 @@ async def _process_download_notifications() -> None:
                 plan_targets += [n for n in orphans if n.id not in seen]
             except Exception as e:
                 logger.warning("[organize] orphan notification scan failed: %s", e)
+            if await db.scalar(select(OrganizeRule.id).where(OrganizeRule.enabled.is_(True)).limit(1)):
+                from app.services.resource_organize_refresh import recover_ready_notifications
+
+                try:
+                    async with committed_session() as repair_db:
+                        recovered = await recover_ready_notifications(repair_db)
+                    plan_targets.extend(recovered)
+                except Exception as e:
+                    logger.warning("[organize] incomplete snapshot recovery failed: %s", e)
             if plan_targets:
                 try:
                     from app.services.organize_service import plan_for_notifications

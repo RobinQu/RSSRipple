@@ -606,3 +606,54 @@ async def test_late_listing_preserves_manual_links_only_shape(
     assert (resource.episode_start, resource.episode_end) == (2, 6)
     expand.assert_not_awaited()
 
+
+
+async def test_retry_listing_routes_http_success_and_magnet_fallback(db_session, sample_channel, monkeypatch):
+    from app.services import magnet_resolve
+
+    resource = await _resource(db_session, sample_channel.id, magnet_url="magnet:x")
+    fetch = AsyncMock(return_value=listing_service.ResourceListing(error="provider offline"))
+    reconcile = AsyncMock()
+    magnet = AsyncMock()
+    monkeypatch.setattr(listing_service, "fetch_resource_torrent", fetch)
+    monkeypatch.setattr(listing_service, "reconcile_resource", reconcile)
+    monkeypatch.setattr(magnet_resolve, "enqueue_resolution", magnet)
+    assert (await listing_service.retry_resource_torrent("missing"))["error"] == "resource not found"
+    assert await listing_service.retry_resource_torrent(resource.id) == {
+        "fetched": False, "error": "provider offline",
+    }
+    magnet.assert_awaited_once_with(resource.id)
+    reconcile.assert_not_awaited()
+    files = [{"name": "Show - 01.mkv", "size": 100_000_000}]
+    fetch.return_value = listing_service.ResourceListing(files=files)
+    assert await listing_service.retry_resource_torrent(resource.id) == {"fetched": True, "error": None}
+    reconcile.assert_awaited_once_with(resource.id, files=files)
+    assert magnet.await_count == 1
+
+
+async def test_external_failures_requeue_only_the_failed_stage(db_session, sample_channel, monkeypatch):
+    import pytest
+
+    from app.services import app_logs, magnet_resolve, resource_reparse_requests, task_queue
+
+    r = await _resource(db_session, sample_channel.id)
+    hooks = {
+        "torrent": (task_queue.task_queue, "enqueue", "torrent_fetch"),
+        "magnet": (magnet_resolve, "enqueue_resolution", "magnet_resolve"),
+        "listing": (listing_service, "enqueue_listing_reconcile", "listing_reconcile"),
+        "metadata": (resource_reparse_requests, "wake_request", "metadata"),
+    }
+    for category, (module, name, field) in hooks.items():
+        wake = AsyncMock()
+        monkeypatch.setattr(module, name, wake)
+        setattr(r, f"{field}_attempts", 5)
+        log = await app_logs.record_external_failure(
+            db_session, category=category, message="failed", resource_id=r.id,
+            channel_id=r.channel_id, attempts=5,
+        )
+        await app_logs.retry_external_failure(db_session, log)
+        assert (log.status, log.retry_count, getattr(r, f"{field}_attempts")) == ("retrying", 1, 0)
+        with pytest.raises(app_logs.RetryAlreadyRunningError):
+            await app_logs.retry_external_failure(db_session, log)
+        wake.assert_awaited_once()
+        await app_logs.resolve_external_logs(db_session, r.id, [category])

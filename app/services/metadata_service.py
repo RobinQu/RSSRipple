@@ -2358,6 +2358,33 @@ async def reconcile_linked_series_resource(
         series = await db.get(TVSeries, resource.series_id)
     if series is None:
         return
+    # Inspection can run before TV identity is available. Recover a missing
+    # single-episode number only after linking and before season arithmetic.
+    if (
+        getattr(resource, "episode", None) is None
+        and not getattr(resource, "is_batch", False)
+        and getattr(resource, "episode_confidence", None) != "manual"
+    ):
+        videos = [
+            row for row in vars(resource).get("file_assignments") or []
+            if (row.file_role or "episode") == "episode"
+        ]
+        if len(videos) == 1:
+            from app.services.resource_parser import extract_season_episode_from_path
+
+            row = videos[0]
+            title_season, title_episode = extract_season_episode_from_path(
+                getattr(resource, "title_raw", "") or ""
+            )
+            if (
+                row.source == "auto" and row.episode_start
+                and row.episode_end in (None, row.episode_start)
+                and row.season in (None, series.season_number)
+                and row.series_id in (None, series.id) and not row.movie_id
+                and title_season in (None, series.season_number)
+                and title_episode in (None, row.episode_start)
+            ):
+                resource.episode = row.episode_start
     # Link writes must reach the database before collection/history queries;
     # otherwise their implicit autoflush can expire ORM objects mid-reconcile.
     await db.flush()

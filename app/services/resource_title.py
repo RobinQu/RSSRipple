@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import re
 
-from app.services.resource_parser import extract_release_title
+from app.services.channel_metadata_defaults import clear_channel_default
+from app.services.resource_parser import extract_release_title, normalize_parsed_fields
 
 # Titles produced by ``manual_task_import._magnet_title`` when no dn exists.
 _PLACEHOLDER_TITLE_RE = re.compile(
@@ -38,6 +39,16 @@ def apply_torrent_name_title(resource, name: str | None) -> bool:
     resource.title_raw = clean[:1024]
     search_title = (extract_release_title(clean) or clean).strip()
     resource.search_title = (search_title or clean)[:512]
+    # The placeholder never went through the RSS field mapping. Enrich only
+    # release attributes here. Placement needs a confirmed work and listing.
+    fields = normalize_parsed_fields(clean, {})
+    for key in ("resolution", "source", "video_codec", "audio_codec", "container",
+                "subtitle_langs", "subtitle_type", "title_year"):
+        defaulted = key in (getattr(resource, "channel_default_fields", None) or [])
+        if fields.get(key) and (defaulted or not getattr(resource, key, None)):
+            setattr(resource, key, fields[key])
+            if defaulted:
+                clear_channel_default(resource, key)
     return True
 
 

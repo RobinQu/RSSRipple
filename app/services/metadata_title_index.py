@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections.abc import Iterable
 from typing import Any, ClassVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -76,6 +77,7 @@ class WorkTitleIndex:
 
             from app.models.file_resource import FileResource
             from app.models.movie import Movie
+            from app.models.resource_work_link import ResourceWorkLink
             from app.models.series import TVSeries
 
             index: dict[str, tuple[str, str]] = {}
@@ -145,9 +147,21 @@ class WorkTitleIndex:
                         FileResource.title_cn,
                         FileResource.title_en,
                         FileResource.search_title,
-                    ).distinct().where(
+                    ).outerjoin(TVSeries, TVSeries.id == FileResource.series_id).distinct().where(
                         FileResource.metadata_matched_at.is_not(None),
-                        FileResource.collection_id.is_(None),
+                        FileResource.metadata_failure_type.is_(None),
+                        FileResource.episode_confidence.is_distinct_from("ambiguous"),
+                        FileResource.batch_scope.is_(None) | (FileResource.batch_scope == "season"),
+                        # sync_resource_collection mirrors the season's collection
+                        # on ordinary single-work releases too.
+                        FileResource.collection_id.is_(None) | (
+                            (FileResource.collection_id == TVSeries.collection_id)
+                            & (FileResource.season == TVSeries.season_number)
+                        ),
+                        ~FileResource.work_links.any(
+                            ResourceWorkLink.series_id.is_distinct_from(FileResource.series_id)
+                            | ResourceWorkLink.movie_id.is_distinct_from(FileResource.movie_id)
+                        ),
                         (FileResource.series_id.is_not(None))
                         | (FileResource.movie_id.is_not(None)),
                     )
@@ -159,7 +173,8 @@ class WorkTitleIndex:
                 work_type = "tv" if r.series_id else "movie"
                 work_id = r.series_id or r.movie_id
                 for key in (r.title_cn, r.title_en, r.search_title):
-                    _add(key, work_type, work_id)
+                    if key and not re.search(r"★|\d+月新番|^Magnet\s|[\[\]]", key, re.IGNORECASE):
+                        _add(key, work_type, work_id)
 
             self._title_index = index
             self._title_index_ambiguous = ambiguous
@@ -174,15 +189,20 @@ class WorkTitleIndex:
         None. Ambiguous titles (mapping to >1 work) return None so the agent
         runs instead of guessing.
         """
-        index = await self._ensure_title_index(db)
-        for key in (
+        return await self.find_titles((
             getattr(resource, "title_cn", None),
             getattr(resource, "title_en", None),
             getattr(resource, "search_title", None),
-        ):
-            # Strip season from the resource title too, so "X 第四季" matches a
-            # base-titled series "X" (the index keys are also season-stripped).
-            n = _normalize_title(strip_season_from_title(key))
-            if n and n not in self._title_index_ambiguous and n in index:
-                return index[n]
-        return None
+        ), db)
+
+    async def find_titles(
+        self, titles: Iterable[str | None], db: AsyncSession
+    ) -> tuple[str, str] | None:
+        """Require agreement across all independently identifiable aliases."""
+        index = await self._ensure_title_index(db)
+        keys = {_normalize_title(strip_season_from_title(title)) for title in titles}
+        matches = {
+            index[key] for key in keys
+            if key in index and key not in self._title_index_ambiguous
+        }
+        return matches.pop() if len(matches) == 1 else None

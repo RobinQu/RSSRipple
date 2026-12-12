@@ -639,6 +639,12 @@ class UnifiedMetadataAgent:
         """
         return await self._title_index_store.find(resource, db)
 
+    async def recover_listing_identity(self, resource: Any, db: AsyncSession) -> bool:
+        """Resolve a late numbered listing using the same exact title index."""
+        from app.services.listing_identity import recover_tv_from_listing
+
+        return await recover_tv_from_listing(db, resource, self._title_index_store)
+
     # ── AudioWork resolution (ASMR / music / drama CD / radio) ──
 
     async def _resolve_audio_work(
@@ -877,13 +883,18 @@ class UnifiedMetadataAgent:
         # would be relinked locally without ever querying the metadata source.
         known = None if force_refresh else await self._find_known_work(resource, db)
         resource_season = getattr(resource, "season", None)
-        if known is not None and known[0] == "tv" and resource_season is not None:
+        title_year = getattr(resource, "title_year", None)
+        if known is not None and (title_year or resource_season is not None):
+            from app.models.movie import Movie
             from app.models.series import TVSeries
+            from app.services.metadata_service import _year_mismatch
 
-            known_series = await db.get(TVSeries, known[1])
-            if (
-                known_series is not None
-                and known_series.season_number != resource_season
+            tv = known[0] == "tv"
+            work = await db.get(TVSeries if tv else Movie, known[1])
+            if work is None or (
+                tv and resource_season is not None and work.season_number != resource_season
+            ) or _year_mismatch(
+                title_year, work.start_date if tv else work.release_date
             ):
                 known = None
         if known is not None:

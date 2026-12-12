@@ -498,6 +498,18 @@ def analyze_torrent_files(files: list[dict]) -> TorrentReport:
     ]
     unknown.file_entries = file_entries
     videos = [f for f in files if _is_main_video(f)]
+    # Numbered mini episodes often start again at 01 for every short.
+    # Only classify the directory as bonus material alongside a main run.
+    if sum("/" not in f["name"].replace("\\", "/") for f in videos) >= 2:
+        bonus = {
+            f["name"] for f in videos
+            if re.match(r"^(?:迷你动画|迷你動畫|ミニアニメ)[/\\]", f["name"])
+        }
+        if bonus:
+            videos = [f for f in videos if f["name"] not in bonus]
+            for entry in file_entries:
+                if entry["path"] in bonus:
+                    entry["file_role"] = "extra"
     unknown.video_file_count = len(videos)
     if not videos:
         return unknown
@@ -649,7 +661,7 @@ async def apply_torrent_report(
                 resource.season = parsed["season"]
             if resource.episode is None:
                 resource.episode = parsed["episode"]
-            if getattr(resource, "episode_confidence", None) in (None, "ambiguous"):
+            if getattr(resource, "episode_confidence", None) is None:
                 resource.episode_confidence = "raw"
 
     if hasattr(type(resource), "file_assignments") or "file_assignments" in vars(resource):

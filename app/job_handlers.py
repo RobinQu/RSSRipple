@@ -629,6 +629,7 @@ async def _handle_backfill_metadata(payload: dict) -> dict:  # pragma: no cover
     agent-enabled channels; the scheduler re-enqueues with a stable key so the
     queue dedup runs it back-to-back while unparsed resources remain.
     """
+    from app.services.bangumi_continuation import reconcile_continuations
     from app.services.fetch_service import (
         backfill_unmatched_resources_global,
         reconcile_stale_raw_episodes,
@@ -640,6 +641,7 @@ async def _handle_backfill_metadata(payload: dict) -> dict:  # pragma: no cover
             session, return_resource_ids=True
         )
         processed = await backfill_unmatched_resources_global(session)
+    reconciled_ids.extend(await reconcile_continuations())
     # Reconciliation publishes inside its resource transaction. Wake consumers
     # only after commit, preserving their admission boundary and durable retry.
     if reconciled_ids:
