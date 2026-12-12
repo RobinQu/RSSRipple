@@ -157,6 +157,12 @@ fetch_channel_resources(channel, db)
 
 ### Metadata 匹配流程（metadata_service）
 
+影片标题中的单个 `Vol N` 紧接明确发行年份时保留卷号，避免续作被清洗成第一部。无年份的碟号及卷号范围仍按包装信息处理。
+
+单部电影的发布标题、已解析年份和唯一自动指派的正片文件名三者年份一致时，后台 MetadataAgent 和资源详情自动匹配均核对缓存或新候选的上映年份，以及该身份在本地对应的电影。与任一已知年份相差超过一年时，拒绝这次自动关联，按 `not_found` 重试。文件证据只作用于当前资源，不写入共享标题缓存。人工标题映射仍优先。
+
+来源刷新首次补齐电影上映日期时，若出现同样的年份冲突，同一事务内撤回该电影的单片自动关联，清空文件指派上的电影引用并发布 `metadata`。保留电影、原始文件清单和字幕挂接。仅处理有自动作品链接、无其他作品、未忽略且无下载任务的非合集资源。人工编辑过的电影、人工标题映射、人工或 LLM 指派及显式覆盖人工编辑的刷新均跳过。既有日期的历史作品不批量重审。
+
 标题解析对明确的中/拉丁双语分隔符（`/`、`／`）做保守拆分，去除季号、合集范围和技术尾缀后回填缺失的 `title_en`/`search_title`，不覆盖已有值。`FLAC`、`ALAC`、采样率和位深仅是编码质量信息，不能单独把资源判为 AudioWork；音频类型须由 ASMR、Drama CD、Radio、OST、Soundtrack 等语义标记或 metadata 结果确认。AudioWork 不参与 TV 合集范围校验，已链接 AudioWork 不进入自动未匹配回填。
 
 Metadata source 的 `found=false` 不是作品标题匹配证据，不得用其 `clean_title` 覆盖 parser 已得的 `FileResource.search_title`，空值也不从失败 verdict 回填；只有确认命中才允许细化搜索标题。但发布标题解析与作品搜索结果相互独立：verdict（包括缓存的 `not_found`）若识别出 `subtitle_group`，应在资源字段为空时回填，已有频道映射或人工修订值不得覆盖；该回填须先于本地作品标题短路，避免旧 miss 被历史作品证据纠正时丢失有效字幕组。作品级标题短路索引除 TVSeries/Movie 自身标题与 aliases 外，还收录 `metadata_matched_at` 非空、无 collection 的历史已链接 FileResource 的 `title_cn/title_en/search_title`，把同频道过往成功修订/匹配形成的译名与罗马字拼写作为确定性别名；同一别名指向多个作品时仍按 ambiguous 排除，绝不猜测。资源已带明确季号时，成功缓存或本地作品短路的季身份必须一致；不同季的同名作品不能凭基础剧名直接复用，应继续外部检索和 per-season upsert（legacy 未拆分作品的绝对集数 reconcile 除外）。

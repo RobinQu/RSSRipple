@@ -838,6 +838,8 @@ class UnifiedMetadataAgent:
         # source-scoped (a bangumi channel must not hit a stale wikipedia cache entry).
         data_source_type = resolve_metadata_source(getattr(channel, "metadata_source", None))
 
+        from app.services.movie_release_evidence import check_movie_candidate
+
         # 0. Cache check — skipped on force_refresh. Legacy cache rows that
         # recorded a *transient* failure (timeout / "did not call finalize")
         # are also ignored and re-run live, since the cached outcome is not
@@ -847,6 +849,8 @@ class UnifiedMetadataAgent:
         cached_failure: str | None = None
         if not force_refresh:
             cached = await self._get_cache(raw_title, data_source_type, db)
+            if cached is not None:
+                cached = await check_movie_candidate(db, resource, cached)
             cached_failure = _classify_failure(cached) if cached is not None else None
             # Successful and definite non-work verdicts remain immediate.
             # A plain not_found is deferred until after the local historical
@@ -1111,6 +1115,13 @@ class UnifiedMetadataAgent:
                     if target is None or target.id != manual_movie_id:
                         logger.warning("Metadata refresh candidate conflicts with manual movie mapping for %s", resource.id)
                         return manual_choice
+                if manual_choice is None:
+                    checked = await check_movie_candidate(db, resource, meta)
+                    if checked is not meta:
+                        # The conflict depends on this torrent's video file.
+                        # Never store it as a source-wide title cache miss.
+                        _record_metadata_attempt(resource, checked)
+                        return checked
                 if manual_series_id is not None:
                     from app.services.metadata_service import MetadataTargetMismatchError
 

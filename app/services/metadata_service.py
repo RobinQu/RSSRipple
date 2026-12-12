@@ -3134,6 +3134,11 @@ async def fetch_and_link_metadata(db: AsyncSession, resource: Any, channel: Any)
         return
     try:
         if best.get("content_type") == "movie":
+            from app.services.movie_release_evidence import movie_year_conflicts
+
+            if await movie_year_conflicts(db, resource, best):
+                _record_unmatched_attempt(resource, "not_found")
+                return
             movie_entity = await create_or_update_movie_from_external(db, best)
             resource.movie_id = movie_entity.id
             resource.series_id = None

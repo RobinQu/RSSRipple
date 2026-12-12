@@ -411,6 +411,7 @@ async def apply_work_metadata(
     only_missing: bool = False,
     *,
     identity_only: bool = False,
+    recheck_film_links: bool = False,
 ) -> dict[str, Any]:
     work_type = "movie" if content_type == "movie" else "series"
     from app.services.task_queue import require_execution_ownership
@@ -479,6 +480,7 @@ async def apply_work_metadata(
         db, work_id, content_type, candidate, override_manual_edits, only_missing,
         resolved_values=values,
     )
+    first_movie_date = content_type == "movie" and work.release_date is None
     await require_execution_ownership()
     applied: list[str] = []
     for change in preview["changes"]:
@@ -515,6 +517,10 @@ async def apply_work_metadata(
     # written. Episode rows still upsert, season-scoped by upsert_episodes.
     if content_type == "tv" and values.get("episode_list"):
         await upsert_episodes(db, work, values["episode_list"])
+    if first_movie_date and recheck_film_links and "release_date" in applied:
+        from app.services.movie_release_evidence import recheck_movie_links
+
+        await recheck_movie_links(db, work)
     await require_execution_ownership()
     await db.commit()
     return {"applied": applied, "skipped": [c["field"] for c in preview["changes"] if c["action"] == "skip"]}
@@ -623,6 +629,7 @@ async def refresh_work_by_source(
             db, work.id, content_type, candidate,
             override_manual_edits=override_manual_edits, only_missing=only_missing,
             identity_only=candidate.match_path == "web_fallback",
+            recheck_film_links=content_type == "movie" and not override_manual_edits,
         )
     except HTTPException as e:
         if e.status_code == 409 and e.detail == _WORK_SCOPE_CHANGED:

@@ -779,7 +779,10 @@ def extract_release_title(title_raw: str | None) -> str | None:
     else:
         text = _RELEASE_TECH_RE.split(text, maxsplit=1)[0]
     text = _TRAILING_TECH_RE.sub("", text)
-    text = _RELEASE_VOLUME_RE.sub("", text)
+    # A single "Vol N" before an explicit release year can distinguish film
+    # sequels. Undated disc labels and volume spans remain packaging metadata.
+    if not (year_prefix and re.search(r"\s+Vol\.?\s*\d+$", text, re.IGNORECASE)):
+        text = _RELEASE_VOLUME_RE.sub("", text)
     text = strip_season_from_title(text) or text
     text = re.sub(r"\s+", " ", text).strip()
     return text.strip(" -_:：·([【（") or title_raw.strip()

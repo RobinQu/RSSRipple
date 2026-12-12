@@ -532,6 +532,34 @@ class TestChannelFieldValues:
 
 
 class TestResourceMetadata:
+    async def test_metadata_drawer_cannot_restore_a_disproved_film(
+        self, client, sample_channel, db_session_factory, monkeypatch,
+    ):
+        from app.models.channel import Channel
+        from app.models.file_resource import FileResource
+        from app.models.resource_file_assignment import ResourceFileAssignment
+
+        rid = await _make_resource(
+            db_session_factory, sample_channel.id, title_raw="Example 2025 2160p",
+            search_title="Example", title_year=2025, metadata_failure_type="not_found",
+            file_assignments=[ResourceFileAssignment(file_path="Example.2025.mkv", source="auto")],
+        )
+        async with db_session_factory() as db:
+            channel = await db.get(Channel, sample_channel.id)
+            channel.metadata_agent_enabled = True
+            await db.commit()
+        search = AsyncMock(return_value=[{
+            "content_type": "movie", "title_en": "Example", "release_date": "1999-07-28",
+        }])
+        monkeypatch.setattr("app.services.metadata_service.search_metadata_via_llm", search)
+        result = await client.get(f"/api/v1/resources/{rid}/metadata")
+        assert result.status_code == 200
+        search.assert_awaited_once()
+        assert result.json()["data"]["linked"] is None
+        async with db_session_factory() as db:
+            resource = await db.get(FileResource, rid)
+            assert resource.movie_id is None and resource.metadata_failure_type == "not_found"
+
     async def test_metadata_404(self, client):
         res = await client.get("/api/v1/resources/nope/metadata")
         assert res.status_code == 404

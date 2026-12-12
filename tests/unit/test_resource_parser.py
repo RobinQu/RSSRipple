@@ -913,6 +913,9 @@ class TestExtractTitleYear:
     ("The Last of Us - S01E06 - 4320p HDR Ai Upscale", "The Last of Us"),
     ("Futurama - S14 Complete - 2160p HDR", "Futurama"),
     ("Otonari no Tenshi-sama 2 Vol.2~3 [BDRip 1080p]", "Otonari no Tenshi-sama 2"),
+    ("Example.Vol.3.2023.2160p.WEB-DL", "Example Vol 3"),
+    ("Example Vol 2 2017 2160p", "Example Vol 2"),
+    ("Example Vol.2~3 2023 1080p", "Example"),
 ])
 def test_extract_release_title(raw, expected):
     from app.services.resource_parser import extract_release_title
