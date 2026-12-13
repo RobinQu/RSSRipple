@@ -373,8 +373,10 @@ async def preview_organize_rule(
         err = _validate_rule_payload(draft.filter, draft.path_template, draft.mode)
         if err is not None:
             return err
+        # Session.get can return a previously loaded library without loading
+        # its volume. Resolve the binding eagerly before building file paths.
         library = await db.get(
-            Library, draft.library_id, options=[selectinload(Library.volume)]
+            Library, draft.library_id, options=[selectinload(Library.volume)], populate_existing=True
         )
         if library is None:
             return _error(404, "NOT_FOUND", "Library not found")

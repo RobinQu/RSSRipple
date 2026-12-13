@@ -1407,9 +1407,15 @@ async def test_preserve_rule_validation_and_manual_plan(client, db_session, movi
     }
     plan = await _make_plan(db_session, n, mode="undecided")
     await db_session.commit()
-    preview = (await client.post(f"{base}/preview", json={
-        "notification_id": n.id, "rule": {**body, "filter": condition, "path_template": "Space"},
-    })).json()["data"]
+    from app.api.v1.organize import preview_organize_rule
+    from app.schemas.organize import OrganizePreviewRequest
+
+    draft = {"notification_id": n.id, "rule": {**body, "filter": condition, "path_template": "Space"}}
+    # A caller may already hold the library without its volume in this session.
+    db_session.expire(lib, ["volume"])
+    direct = await preview_organize_rule(OrganizePreviewRequest(**draft), db_session)
+    preview = (await client.post(f"{base}/preview", json=draft)).json()["data"]
+    assert direct["data"] == preview
     assert preview["ops"][0]["dst"] == str(tmp_path / "library" / "Space" / video.name)
     path = f"/api/v1/organize/plans/{plan.id}"
     detail = (await client.get(path)).json()["data"]
