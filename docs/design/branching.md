@@ -77,6 +77,7 @@ feature/issue-123-new-login
 - **CI Fast Gate**（`.github/workflows/ci-fast.yml`）：开发分支（`feature/`、`fix/`、`ai/` 等）及其 PR 的快速门禁——lint + 单元/API 测试（pytest-cov 覆盖率门禁：`app/` ≥ 95%）。
 - **CI Strict Gate**（`.github/workflows/ci-strict.yml`）：`develop`、`release/**` 分支及其 PR 的严格门禁——lint + 单元/API（覆盖率 ≥ 95%）+ 集成测试（单节点 `docker-compose.test.yml` 的 app 服务在 coverage 下运行，测试后 `stop app` 落盘并由 `coverage-report` 服务校验 `app/` ≥ 85%；分布式 `docker-compose.test-distributed.yml` 以 `--scale test-runner=0` 启动，避免与显式 `run --rm test-runner` 双跑互相污染，测试后对 app-1/app-2 SIGINT 落盘并由同一 `coverage-report` 服务合并 app-1/app-2/test-runner/dedup 数据校验 `app/` ≥ 85%）。`main` 不在 push 触发范围内，但支持 `workflow_dispatch` 手动对任意分支运行。
 - **Docker Publish**（`.github/workflows/docker-publish.yml`）：推送到 `main` 或打 `v*` 标签时触发，构建 **linux/amd64 + linux/arm64** 双架构镜像并发布到 GHCR 项目命名空间 `ghcr.io/robinqu/rssripple`。门禁拆为可独立重跑的 `lint`、`unit-api`、`metadata-corpus` 三个 job（Python 固定 `3.12`，与镜像一致；`metadata-corpus` 失败时在 step summary 提示按 [metadata corpus 文档](../testing/metadata-corpus.md) 重新录制 cassette），`build-and-push` 依赖三者全部成功。同一 ref 的新运行会取消旧运行，避免并发构建争抢 `:latest`；Docker 构建上下文由根目录 `.dockerignore` 排除 `.git`、`.venv`、`frontend/node_modules`、`mutants`、`tmp`、`docs` 等本地状态。
+  - Dockerfile 的 `frontend-builder` 使用 `$BUILDPLATFORM` 原生编译一次，避免 Vite 在 QEMU 下渲染分块时卡住。两个架构共用 `/app/static`，Python 运行镜像及其依赖仍按目标架构分别构建。
   - 推送 `main` → 标签 `:latest`、`:main`、`:sha-<短哈希>`
   - 打标签 `v1.2.3` → 标签 `:1.2.3`、`:1.2`、`:1`（基于 `docker/metadata-action` 的 semver 模式）
 - 发布流程：在 `release/v1.2.0` 分支准备发布 → 合并到 `main` → 在合并提交上打 `v1.2.0` 标签触发版本镜像发布。

@@ -1,6 +1,8 @@
 # Vite 8 requires Node 20.19+ / 22.12+ — use the Node 22 LTS line (a stale
 # cached node:20-slim image can be older than 20.19 and break the build).
-FROM node:22-slim AS frontend-builder
+# Both runtime architectures serve identical static assets. Run Vite
+# natively once to avoid hangs during chunk rendering under QEMU.
+FROM --platform=$BUILDPLATFORM node:22-slim AS frontend-builder
 WORKDIR /frontend
 RUN corepack enable
 # pnpm with a BuildKit cache mount for the content-addressable store:
