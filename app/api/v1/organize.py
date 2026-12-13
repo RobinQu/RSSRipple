@@ -63,7 +63,7 @@ from app.schemas.organize import (
 from app.services import organize_service
 from app.services.filter_engine import validate_filter_config
 from app.services.notify_service import build_payload
-from app.services.organize_planner import PlanError
+from app.services.organize_planner import PlanError, preserve_subdir, unlinked_video_candidate
 from app.services.organize_template import validate_template
 from app.services.volume_service import VolumeResolutionError, resolve_library_recycle, resolve_library_root
 from app.utils.download_paths import validate_download_subdir
@@ -313,13 +313,19 @@ async def _get_rule_or_404(
 
 
 def _validate_rule_payload(
-    filter_config, path_template: str | None
+    filter_config, path_template: str, mode: str = "standard", *, auto_execute: bool = False
 ) -> JSONResponse | None:
     err = _validate_filter(filter_config)
     if err is not None:
         return err
-    if path_template is not None:
+    if mode != "preserve":
         return _validate_template(path_template)
+    if auto_execute and not filter_config:
+        return _error(422, "VALIDATION_ERROR", "自动原样入库必须指定筛选条件")
+    try:
+        preserve_subdir(path_template)
+    except ValueError as exc:
+        return _error(422, "VALIDATION_ERROR", str(exc))
     return None
 
 
@@ -327,7 +333,7 @@ def _validate_rule_payload(
 async def create_organize_rule(
     body: OrganizeRuleCreate, db: AsyncSession = Depends(get_db)
 ):
-    err = _validate_rule_payload(body.filter, body.path_template)
+    err = _validate_rule_payload(body.filter, body.path_template, body.mode, auto_execute=body.auto_execute)
     if err is not None:
         return err
     if await db.get(Library, body.library_id) is None:
@@ -339,6 +345,7 @@ async def create_organize_rule(
         filter=body.filter,
         library_id=body.library_id,
         path_template=body.path_template,
+        mode=body.mode,
         file_op=body.file_op,
         auto_execute=body.auto_execute,
     )
@@ -363,7 +370,7 @@ async def preview_organize_rule(
     category = body.category
     if body.rule is not None:
         draft = body.rule
-        err = _validate_rule_payload(draft.filter, draft.path_template)
+        err = _validate_rule_payload(draft.filter, draft.path_template, draft.mode)
         if err is not None:
             return err
         library = await db.get(
@@ -380,6 +387,7 @@ async def preview_organize_rule(
                 filter=draft.filter,
                 library_id=draft.library_id,
                 path_template=draft.path_template,
+                mode=draft.mode,
                 file_op=draft.file_op,
                 auto_execute=False,
             )
@@ -526,7 +534,12 @@ async def update_organize_rule(
     rule = await _get_rule_or_404(db, rule_id)
     if isinstance(rule, JSONResponse):
         return rule
-    err = _validate_rule_payload(body.filter, body.path_template)
+    err = _validate_rule_payload(
+        body.filter if "filter" in body.model_fields_set else rule.filter,
+        body.path_template if body.path_template is not None else rule.path_template,
+        body.mode or rule.mode,
+        auto_execute=rule.auto_execute if body.auto_execute is None else body.auto_execute,
+    )
     if err is not None:
         return err
     if body.library_id is not None:
@@ -539,8 +552,10 @@ async def update_organize_rule(
         rule.priority = body.priority
     if body.enabled is not None:
         rule.enabled = body.enabled
-    if body.filter is not None:
+    if "filter" in body.model_fields_set:
         rule.filter = body.filter
+    if body.mode is not None:
+        rule.mode = body.mode
     if body.path_template is not None:
         rule.path_template = body.path_template
     if body.file_op is not None:
@@ -582,6 +597,8 @@ def _pending_reason(plan: OrganizePlan) -> str | None:
     未定）/ unbound（目标库未绑定卷）；其余状态与可执行的 pending → None。"""
     if plan.status != "pending":
         return None
+    if plan.mode == "undecided":
+        return "choose_mode"
     if plan.library_id is None:
         return "unclassified"
     if plan.library is not None and plan.library.volume_id is None:
@@ -603,6 +620,9 @@ def _plan_list_item(plan: OrganizePlan) -> dict:
     item = OrganizePlanListItem(
         id=plan.id,
         revision=plan.revision,
+        resource_title=((plan.payload.get("task") or {}).get("torrent_name")
+                        or (plan.payload.get("resource") or {}).get("title_raw")),
+        mode=plan.mode,
         file_op=plan.file_op,
         needs_category=plan.needs_category,
         notification_id=plan.notification_id,
@@ -684,6 +704,7 @@ async def get_plan(plan_id: str, db: AsyncSession = Depends(get_db)):
     detail = OrganizePlanDetail(
         **_plan_list_item(plan),
         resource_id=resource_id,
+        can_preserve=unlinked_video_candidate(NotificationPayload.model_validate(plan.payload)),
         payload=plan.payload,
         ops=[OrganizePlanOpOut.model_validate(op) for op in plan.ops],
         audit_entries=[
@@ -765,7 +786,7 @@ async def classify_plan_endpoint(
         return _error(404, "NOT_FOUND", "Library not found")
     try:
         plan = await organize_service.classify_plan(
-            db, plan.id, body.library_id, body.category, body.file_op
+            db, plan.id, body.library_id, body.category, body.file_op, mode=body.mode
         )
     except organize_service.OrganizeError as e:
         return _error(422, "VALIDATION_ERROR", str(e))
@@ -773,7 +794,7 @@ async def classify_plan_endpoint(
     # 重建的 ops 按 plan_id 直接落行、library 关系仍指向旧值——全部刷新后
     # 再组装响应，避免访问过期属性触发异步上下文外的惰性 IO。
     await db.refresh(plan)
-    await db.refresh(plan, attribute_names=["ops", "library"])
+    await db.refresh(plan, attribute_names=["ops", "library", "rule"])
     return success_response(_plan_list_item(plan))
 
 

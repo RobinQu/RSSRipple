@@ -1,5 +1,9 @@
 # 集成测试清单（重组后）
 
+## 原样入库
+
+`organize/test_organize_pipeline.py` 增加无关联手动下载从完成通知到原名入库的测试。文件操作在临时卷内执行，详见 [整理集成测试](organize-integration.md)。
+
 ## 2026-10-25 执行提速
 
 当前默认范围为 180 个测试文件、5643 项。三个 Compose 入口使用 pytest-xdist `--dist loadgroup`，默认 4 worker（`INTEGRATION_TEST_WORKERS` 可调），普通用例按文件分配以保留文件内顺序和模块状态。共享 app/app-llm 的 `http/` 全组串行；固定 Redis DB 的 queue recovery、agent lifecycle Redis 断连和 reparse 分组串行；`metadata_corpus/` 同组以保护报告。分组 hook 必须在 worker 的 nodeid 编码前执行，避免共享环境被错误分发。

@@ -116,7 +116,9 @@ async def recover_ready_notifications(db, limit: int = 50):
         .join(DownloadTask, DownloadTask.id == DownloadNotification.download_task_id)
         .join(FileResource, FileResource.id == DownloadTask.file_resource_id)
         .where(
-            OrganizePlan.status == "failed",
+            (OrganizePlan.status == "failed") | (
+                (OrganizePlan.status == "pending") & (OrganizePlan.mode == "undecided")
+            ),
             ~select(OrganizePlanOp.id).where(OrganizePlanOp.plan_id == OrganizePlan.id).exists(),
             OrganizePlan.payload["file_associations"]["status"].as_string().in_(("partial", "unavailable")),
             DownloadTask.status == "completed",

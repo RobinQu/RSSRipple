@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 STRING_FIELDS = {
     "subtitle_group", "resolution", "source", "video_codec", "audio_codec",
-    "subtitle_type", "container", "title_cn", "title_en", "search_title",
+    "subtitle_type", "container", "title_raw", "title_cn", "title_en", "search_title",
     # ``episode_confidence`` is stored as a plain string with a whitelisted
     # value set. Reusing the string-field machinery keeps the filter engine
     # small; the UI restricts the input to the enum's valid values.

@@ -38,6 +38,7 @@ export function resourceShape(r: FileResource): RowShape {
  */
 const APPLICABILITY: Record<string, RowShape[] | undefined> = {
   // 基础字段（全形态适用；year/is_anime 需链接作品）
+  title_raw: undefined,
   title_cn: undefined,
   title_en: undefined,
   search_title: undefined,
@@ -97,6 +98,8 @@ export function requiredFieldValue(
   const work = r.series ?? r.movie ?? null;
   switch (key) {
     // ── Resource-level fields ──
+    case 'title_raw':
+      return str(r.title_raw);
     case 'title_cn':
       return str(r.title_cn);
     case 'title_en':
@@ -178,6 +181,7 @@ export function requiredFieldValue(
 // Column display order: work-type grouping first (基础必选 → 合集TV集数范围 →
 // 多作品合集关联), then remaining fields in semantic/catalog order.
 const GROUP_RANK: Record<string, number> = {
+  title_raw: 0,
   title_cn: 0,
   title_en: 0,
   search_title: 0,
@@ -198,7 +202,7 @@ const GROUP_RANK: Record<string, number> = {
 // longer appear here; legacy channel declarations carrying them are dropped
 // from the column pool by the known-key filter.
 const CATALOG_ORDER: string[] = [
-  'title_cn', 'title_en', 'search_title',
+  'title_raw', 'title_cn', 'title_en', 'search_title',
   'content_type', 'is_batch', 'year', 'is_anime',
   'season', 'episode', 'episode_start', 'episode_end',
   'resource_collection',
@@ -213,6 +217,7 @@ const CATALOG_ORDER: string[] = [
  * (content_type) and the batch tag (is_batch).
  */
 export const HIDDEN_COLUMN_KEYS: ReadonlySet<string> = new Set([
+  'title_raw',
   'title_cn',
   'title_en',
   'search_title',
@@ -358,6 +363,7 @@ export function saveColumnConfig(
 /** Column width hints (px) so the fixed layout distributes sensibly. */
 export function requiredFieldWidth(key: string): number {
   switch (key) {
+    case 'title_raw':
     case 'title_cn':
     case 'title_en':
     case 'search_title':

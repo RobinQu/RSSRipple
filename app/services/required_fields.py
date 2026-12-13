@@ -72,6 +72,12 @@ LOCK_FRANCHISE = "franchise"
 # machinery is TV-only and splits by single/batch.
 REQUIRED_FIELD_CATALOG: dict[str, dict[str, Any]] = {
     # ── Section「基础必选」：全部形态适用 ──
+    "title_raw": {
+        "section": "base",
+        "group": "title",
+        "dsl_fields": ["title_raw"],
+        "lock": None,
+    },
     "title_cn": {
         "section": "base",
         "group": "title",

@@ -20,7 +20,7 @@ vault-organizer 的独立部署形态在功能对等后归档（见"分期路线
 ```
 
 - **两阶段不合并**：规划（只读磁盘 + 计划落库，不动文件）与执行（前置门禁 → 幂等执行 → 后置校验）是两个持久化阶段。`auto_execute=true` 只是省掉人工点击——计划照常落库，随后经同一代码路径执行，规划与执行的持久化边界不消失。
-- **规划只依据快照**：`OrganizePlan.payload` 是创建时冻结的完整通知快照，是执行的唯一依据；规划/执行均不读活库 metadata。新版快照的 `file_associations.status=complete` 是逐文件作品/季集的权威输入，planner 不再解析或覆盖；`partial/unavailable` 明确拒绝并引导在计划详情补全；只有完全没有该字段的历史快照才调用频道扫描共用的确定性解析器。单文件多集使用 Plex 兼容 `{episode_code}`（如 `s01e01-e02`）。
+- **按作品整理依据快照**：`OrganizePlan.payload` 是创建时冻结的完整通知快照，是执行的唯一依据；规划/执行均不读活库 metadata。新版快照的 `file_associations.status=complete` 是逐文件作品/季集的权威输入，planner 不再解析或覆盖；`partial/unavailable` 明确拒绝并引导在计划详情补全；只有完全没有该字段的历史快照才调用频道扫描共用的确定性解析器。单文件多集使用 Plex 兼容 `{episode_code}`（如 `s01e01-e02`）。
 - **多作品短期支持**：按 `work_id` 将权威 assignments 分组，每组使用快照 `works` 中自己的作品元数据完整调用普通单作品 planner；仅当所有分组命中同一个 rule、Library、`file_op` 与 category 时，把 ops 合并进现有单一 OrganizePlan。字幕归属依次采用字幕自身的权威 association、与唯一已关联正片相同的完整相对路径 stem（大小写不敏感）、可唯一匹配的季集号；无集号的同名电影外挂字幕因此可随电影整理，仍不能唯一归属的字幕及未关联文件保持 keep。子计划的单集/合集形态只按主视频 assignment 判定，字幕不增加视频计数。任一目标不一致必须落明确 failed 计划，禁止选择其中一个目标吞并其余文件。
 
 ### TODO：跨目标多作品分组子计划（长期方案）
@@ -157,7 +157,8 @@ class OrganizeRule(Base):
                                          # 校验——保存时经 validate_filter_config，空 value 422）；
                                          # null = 匹配全部
     library_id: str → Library            # 命中后的目标库 FK（扫描派生产物）
-    path_template: str                   # 命名模板（见"规则与命名模板"）
+    mode: str                            # standard（默认）或 preserve
+    path_template: str                   # 命名模板或原样入库的相对子目录
     file_op: str                         # "move"（默认）| "hardlink" | "copy"（R3 起放开，
                                          # schema 对其他值 422）；hardlink/copy 为保种模式，
                                          # 执行后清理按 file_op 分流（见"触发与执行链路"）
@@ -189,7 +190,8 @@ class OrganizePlan(Base):
     rule_id: str | None → OrganizeRule   # 命中的规则（SET NULL 保留历史）；null = 待分类
     library_id: str | None → Library     # null = 未匹配规则的「待分类」计划；指向
                                          # volume_id=NULL 的库 = 「待绑定」计划
-    category: str | None                 # 电影类别目录名（模板含 {category} 时使用）；
+    mode: str                            # standard、undecided 或 preserve
+    category: str | None                 # 影片类别或原样入库子目录
                                          # 可人工指定/修正（classify 端点）
     status: str                          # "pending" | "running" | "done" | "failed" | "cancelled"
     payload: dict                        # 通知快照，与本次规划配置一起确定执行内容
@@ -231,7 +233,7 @@ class OrganizeAuditEntry(Base):
 
 ## 规则与命名模板
 
-`path_template` 是相对 Library 根（解析后）的可配置格式串（`/` 分隔，各分量过 sanitize：剔除 `/` 与控制字符、去首尾空白与尾部点空格、截断 150 字符，清洗后为空 → 422/规划失败）。占位符穷举：
+按作品整理时，`path_template` 是相对 Library 根（解析后）的可配置格式串（`/` 分隔，各分量过 sanitize：剔除 `/` 与控制字符、去首尾空白与尾部点空格、截断 150 字符，清洗后为空 → 422/规划失败）。占位符穷举：
 
 | 占位符 | 取值来源（快照 payload） |
 |---|---|
@@ -255,6 +257,16 @@ class OrganizeAuditEntry(Base):
   - 字幕：正片同主名 + `.{lang}[.forced|.sdh|.cc]{ext}`，`lang` 经 `library.subtitle_lang_map`（BCP-47 → Plex 后缀；未命中查主标签，仍不中取主标签本身）；支持 Plex 官方列明的 SRT/SMI/SSA/ASS 以及尽力兼容的 VTT/VobSub (`.idx`+`.sub`)/PGS (`.sup`)，同语言同标记多份字幕第 2 份起追加序号，VobSub 配对文件共享序号。
 - 配套预览 API `POST /organize-rules/preview`（见"API"），与 `/agents/rules-preview` 同构：保存前 dry-run 渲染逐文件 src→dst。
 
+### 原样入库
+
+没有作品关联的个人视频可以直接使用下载清单。整理仍由已启用规则的通知流水线驱动。示例为下载完成的单文件 `NASA's Sky [4K].mp4`。手动选择个人影像库、子目录 `天文影像` 后，预览目标为 `天文影像/NASA's Sky [4K].mp4`。路径取自文件清单，RSS 标题中的 HTML 转义不会写进文件名。
+
+1. 快照须有资源 ID，且无作品、合集、明确的包范围或已绑定作品的逐文件指派。已部分关联的剧集、电影或合集仍须通过标准关联校验。无关联时单独检查通知中的 `files`，缺清单、清单不完整、无有效视频、源路径或大小异常均保留明确失败原因。不会扫描目录来推测成员。
+2. 仅在符合条件的资源上按优先级匹配 `mode=preserve` 的规则。普通规则的优先级和兜底条件只在标准整理中生效。原样规则的 `path_template` 为相对库根的字面子目录，空串表示库根，最多 255 字符，禁止模板、绝对路径、空段、控制字符、`.` 和 `..`。自动执行须显式配置筛选条件，例如 `title_raw contains NASA`。默认不创建此类规则。
+3. 无原样规则命中时落 `pending`，`mode=undecided`、`pending_reason=choose_mode`，无目标和操作行。用户可在详情补全作品与文件关联，或调用 `classify` 指定 `mode=preserve`、目标库、可选子目录和文件操作。人工选择固定目标，生成待审核的操作，后续重建保留该选择。收到完整关联后按作品重新规划。已有同类失败计划也可直接分类。
+4. 清单名称相对于下载根，若相对于种子目录则补齐目录前缀一次。按原相对路径整理视频、字幕、音轨、JPG/JPEG/PNG/WebP 图片，跳过 excluded 与填充目录 `.pad`，其他附件保留在源位置。原样入库不生成 `movedir`。拒绝越界、重复路径、源符号链接、目标已存在及文件图冲突。
+5. 执行仍经过版本、锁、路径及文件内容校验。分类和执行复核原下载任务与资源的对应关系，遇到新关联则停止使用旧快照。保种任务只允许硬链接或复制。成功后在同一事务写入 `preserved_at`，关闭该资源的元数据待确认及自动回填。取消、失败或仅生成计划均不写该标记。原通知和作品关联保持真实状态。
+
 ### 规划（planner 语义）
 
 规划是纯函数：`build_plan(快照, 磁盘文件列表, 解析后的库根)`——**接口不变**，收的是 service 层已解析好的 `root_path`（volume.mount_path + root_subpath），planner 自身不感知卷模型。沿用 vault-organizer 的文件归类语义：主视频 = 最大视频文件，按模板渲染 move；字幕判定语言与 forced/SDH/CC 标记后同名随正片 move；电影 Blu-ray 转录常见的外置音轨（MKA/AC3/EAC3/DTS/DTSHD/TrueHD/FLAC/AAC/OPUS/WAV 等）因 Plex 无外置电影音轨挂载约定，按原相对路径完整保存至电影目录 `Audio Tracks/` 供后续 remux，避免误识别与数据丢失；其余文件 keep。安全不变量：
@@ -270,7 +282,7 @@ class OrganizeAuditEntry(Base):
 1. 整理**常开、无环境变量开关**：只要存在 enabled 规则即对本 tick 的通知做规划；无 enabled 规则时整步跳过（对通知流水线零影响）。
 2. consume 本 tick 新建/重建的通知，外加**兜底补扫**：每 tick 限量（50）选取没有任何计划行的存量通知一并规划——规划被意外异常中断（非 PlanError）不留任何行，靠补扫在后续 tick 重试；落库走 SAVEPOINT 吸收并发竞争。
 3. **规划被确定性拒绝落 failed 计划行**（缺集/缺季号/文件定位不到/模板缺数据/冲突预检不过等 PlanError）：计划行 `status=failed`、无 ops、`error_message` 记原因——拒绝在变更计划界面可见、可人工处置（重试/取消/分类），这是 vault-organizer「webhook 500 → 退避重投」语义在内置语境的等价物。payload 未变的 failed 计划不随 tick 重复规划（快照一致短路仅限 pending）；被显式触及时（通知 regenerate、配置变更 `replan_open_plans`）即便快照未变也重建——failed 多因磁盘状态等外部条件，快照不变也值得重试。
-4. 无规则匹配 → 落「待分类」pending 计划（`library_id=null`）；命中规则的 Library 待绑定 → 落「待绑定」pending 计划。**保种任务**（任务冻结 `keep_seeding=true`）的规则列表在规划前把 `file_op=move` 钳制为 `hardlink`，因此计划与执行都不会移动种子源文件；人工分类同样只接受 hardlink/copy（缺省 hardlink）。
+4. 标准整理无规则匹配 → 落「待分类」pending 计划（`library_id=null`）；命中规则的 Library 待绑定 → 落「待绑定」pending 计划。**保种任务**（任务冻结 `keep_seeding=true`）的规则列表在规划前把 `file_op=move` 钳制为 `hardlink`，因此计划与执行都不会移动种子源文件；人工分类同样只接受 hardlink/copy（缺省 hardlink）。
 5. `auto_execute=true` 的规则：计划落库后立即经同一代码路径后台执行（两阶段持久化不变）。
 6. 执行完成后按命中规则的 `file_op` 分流清理：
    | file_op | 文件语义 | 执行后清理 |
@@ -361,11 +373,11 @@ class OrganizeAuditEntry(Base):
 
 | Method | Path | 说明 |
 |--------|------|------|
-| GET | `/organize/plans` | 计划列表（分页；`status` / `library_id` 过滤；created_at 倒序；列表项不含 payload，带 ops 摘要与 `pending_reason: "unclassified" \| "unbound" \| null` 派生字段） |
+| GET | `/organize/plans` | 计划列表（分页；`status` / `library_id` 过滤；created_at 倒序；列表项不含 payload，带 ops 摘要与 `pending_reason: "choose_mode" \| "unclassified" \| "unbound" \| null` 派生字段） |
 | GET | `/organize/plans/{id}` | 详情：完整 payload 快照 + ops 数组 + 关联 library/rule 信息 |
 | POST | `/organize/plans/{id}/execute` | 执行单个计划（幂等；done 短路、崩溃遗留 running 可重放、持有共享文件锁的活动计划 拒绝 409 `ALREADY_RUNNING`、待分类/待绑定拒绝）；异步后台执行，返回 202 + 当前状态 |
 | POST | `/organize/plans/execute-batch` | 批量执行 `{plan_ids: [...]}` → `{results: [{plan_id, status}]}`；锁内逐个，单个失败不影响其余 |
-| POST | `/organize/plans/{id}/classify` | 待分类计划人工指定 `{library_id, category?}`：改写计划并重渲染全部 op 的 dst；pending/failed 可改 |
+| POST | `/organize/plans/{id}/classify` | 待分类计划人工指定 `{library_id, category?, mode?, file_op?}`：改写计划并重渲染全部 op 的 dst；pending/failed 可改 |
 | POST | `/organize/plans/{id}/cancel` | 取消 pending/failed 及崩溃遗留 running 计划（→ cancelled；done 拒绝 409；持有共享文件锁的活动计划 拒绝 409 `ALREADY_RUNNING`）。可选 body `{delete_task, delete_data}` 附带删除关联下载任务（`delete_data=true` 蕴含删除任务并连同磁盘数据；复用 `task_cleanup` 实现，清理失败不阻断取消，结果随响应 `task_cleaned` 返回） |
 | GET | `/organize/audit` | 审计条目分页（`plan_id` 过滤；最新在前） |
 
@@ -381,7 +393,7 @@ class OrganizeAuditEntry(Base):
 - **`/media-servers`**：服务器列表（增删改、test 连通性、enabled 开关）+ 扫描按钮 + 库绑定表格（bindings 编辑：服务器路径前缀 → 卷 + 子路径；**待绑定 Library 醒目置前**，引导补绑定后重扫）。
 - **Downloader 表单**：原 path_map 输入改为「逻辑卷 Select + 子路径输入」（留空 = 两视角一致）。
 - **`/libraries`** 页面取消独立路由（库是扫描产物，在 `/media-servers` 内管理；`subtitle_lang_map` 在库详情编辑）。
-- **`/organize`** 不变：计划列表 status 过滤 + 「待分类/待绑定」维度（`pending_reason` 徽标）、详情 Drawer（源/目标逐文件清单 move/keep/movedir 分色 + payload 快照 JSON + audit 时间线）、操作（确认执行 / 勾选批量执行 / 待分类指定 / 取消（可勾选同时删除下载任务、删除磁盘文件）/ failed 重试）。审计 Tab 分页展示 `organize_audit_entries`。
+- **`/media-library`** 变更计划：计划列表 status 过滤 + 「待分类/待绑定」维度（`pending_reason` 徽标）、详情 Drawer（源/目标逐文件清单 move/keep/movedir 分色 + payload 快照 JSON + audit 时间线）、操作（确认执行 / 勾选批量执行 / 待分类指定 / 取消（可勾选同时删除下载任务、删除磁盘文件）/ failed 重试）。审计 Tab 分页展示 `organize_audit_entries`。
 - i18n：zh-CN / en-US 双语，文案键随路由命名空间（`volumes.*` / `mediaServers.*` / `organize.*`）。
 
 ## 部署（共享卷与逻辑卷）

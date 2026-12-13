@@ -52,6 +52,7 @@ from app.services.organize_template import (
     sanitize_component,
 )
 from app.services.torrent_inspect import extract_season_episode_from_path
+from app.utils.path_safety import relative_path, require_contained
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +175,7 @@ class OrganizePlanResult:
     category: str | None = None
     # 模板含 {category} 但类别未定 → 待分类（人工指定后重渲染 op 目标）。
     needs_category: bool = False
+    mode: str = "standard"
 
     @property
     def uncategorized(self) -> bool:
@@ -283,6 +285,7 @@ def build_filter_context(
         video_codec=None,
         audio_codec=None,
         subtitle_type=None,
+        title_raw=resource.title_raw if resource else None,
         title_cn=None,
         title_en=None,
         search_title=None,
@@ -365,6 +368,72 @@ def _render(root_path: str, template: str, context: Mapping[str, Any]) -> str:
 # ---------------------------------------------------------------- 主入口
 
 
+def unlinked_video_candidate(payload: NotificationPayload) -> bool:
+    """Only work-free resources may opt out. Never mask incomplete assignments."""
+    resource, work, associations = payload.resource, payload.work, payload.file_associations
+    return bool(
+        resource and resource.id and not resource.collection and not resource.batch_scope
+        and not (work and (work.type or work.series_id or work.movie_id))
+        and not payload.works
+        and not (associations and any(item.work_id or item.work_type for item in associations.items))
+    )
+
+
+def preserve_subdir(value: str | None) -> str | None:
+    if not value:
+        return None
+    if len(value) > 255 or "{" in value or "}" in value:
+        raise ValueError("原样入库子目录最长 255 字符，不能使用模板")
+    return relative_path(value)
+
+
+def _match_rule(payload: NotificationPayload, rules: Iterable[Any], *, mode: str) -> Any | None:
+    context = build_filter_context(payload)
+    for rule in sorted(rules, key=lambda r: r.priority):
+        if not rule.enabled or getattr(rule, "mode", "standard") != mode:
+            continue
+        if rule.filter is None or evaluate_filter_config(rule.filter, context):
+            return rule
+    return None
+
+
+def _plan_originals(
+    payload: NotificationPayload, files: list[DiskFile], rules: Iterable[Any], libraries: Mapping[str, Any],
+) -> OrganizePlanResult:
+    """Inputs have been checked against the manifest and are relative to the download root."""
+    def main_video(f: DiskFile) -> bool:
+        return classify(f.rel) == FileKind.VIDEO and f.size > 0
+
+    if not payload.files or not any(main_video(f) for f in files):
+        raise PlanError("未找到可原样入库的视频文件")
+    matched = _match_rule(payload, rules, mode="preserve")
+    if not matched:
+        return OrganizePlanResult(mode="undecided")
+    library = libraries.get(matched.library_id)
+    if not library or getattr(library, "path_error", None):
+        raise PlanError("原样入库的目标媒体库不存在或路径无效")
+    try:
+        category = preserve_subdir(matched.path_template)
+        result = OrganizePlanResult(rule=matched, library=library, category=category, mode="preserve")
+        if not library.root_path:
+            return result
+        root = Path(library.root_path)
+        for f in files:
+            # Unrelated files stay in place. Never import scripts or sweep the download directory.
+            if (classify(f.rel) == FileKind.OTHER and not is_audio(f.rel)
+                    and Path(f.rel).suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}):
+                result.ops.append(_keep(f, "非媒体附件，保留在原位置"))
+                continue
+            dst = require_contained(root, root / (category or "") / relative_path(f.rel))
+            if os.path.lexists(dst):
+                raise PlanError(f"原样入库目标已存在，拒绝覆盖：{dst}")
+            result.ops.append(PlanOp("move", f.path, str(dst), f.size, "原样入库"))
+    except (ValueError, OSError) as exc:
+        raise PlanError(str(exc)) from exc
+    _check_conflicts(result.ops, file_op=matched.file_op)
+    return result
+
+
 def build_plan(
     payload: NotificationPayload | Mapping[str, Any],
     disk_files: list[DiskFile],
@@ -398,6 +467,9 @@ def build_plan(
         else {lib.id: lib for lib in libraries}
     )
 
+    if unlinked_video_candidate(payload):
+        return _plan_originals(payload, disk_files, rules, library_map)
+
     associations = payload.file_associations
     if associations is not None and associations.status != "complete":
         raise PlanError(
@@ -428,14 +500,7 @@ def build_plan(
         return OrganizePlanResult()
 
     # first-match-wins：priority 升序，跳过 disabled，filter 为 null 匹配全部。
-    context = build_filter_context(payload)
-    matched = None
-    for rule in sorted(rules, key=lambda r: r.priority):
-        if not rule.enabled:
-            continue
-        if rule.filter is None or evaluate_filter_config(rule.filter, context):
-            matched = rule
-            break
+    matched = _match_rule(payload, rules, mode="standard")
     if matched is None:
         return OrganizePlanResult()  # 无规则匹配 → 待分类信号
 

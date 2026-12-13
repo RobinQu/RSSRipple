@@ -52,6 +52,8 @@ class OrganizePlan(Base):
     )
     # 创建时冻结的完整通知快照，执行的唯一依据。
     payload: Mapped[dict] = mapped_column(json_column(), nullable=False)
+    # standard | undecided (no file operations) | preserve (original names).
+    mode: Mapped[str] = mapped_column(String(16), default="standard", server_default="standard", nullable=False)
     # NULL on legacy rows is unknown, never implicitly interpreted as move.
     file_op: Mapped[str | None] = mapped_column(String(16), nullable=True)
     needs_category: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())

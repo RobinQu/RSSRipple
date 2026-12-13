@@ -18,6 +18,13 @@
 4. Simulate a created task with `status=error`. Verify the downloader failure warning and the error tag. Reload and check that resources with tasks, including failed, cancelled and completed tasks, show only Files, Full edit and Ignore.
 5. Open a pending or failed organize plan for the same resource and click 编辑作品与文件关联. Unlinked resources start on work selection. Already linked resources start on file mapping. Verify both entry points and mobile layout with `frontend/tests/dashboard-direct-download.cjs` against local Vite and mocked API responses.
 
+## Import an unlinked video with its original name
+
+1. Use a temporary library and an unlinked completed video. Open the plan labelled 待选择整理方式. Verify that execution is disabled and the existing association editor is still available.
+2. Choose 原样入库, select a destination and type a subfolder. Check that a seeding task offers only hardlink and copy. Generate the plan and verify the original file name, relative folders and effective file operation.
+3. Change the subfolder. Execution stays disabled until the new plan is generated. Preview an original-name rule with an original title filter and verify the same paths.
+4. Run `frontend/tests/organize-preserve.cjs` with `PLAYWRIGHT_MODULE` and either `PROBE_URL` or `PROBE_DIST` for the mocked Chinese and English desktop and mobile cases.
+
 ## Channel Create, Preview, Fetch, And Resources
 
 1. Open `/channels/new`.

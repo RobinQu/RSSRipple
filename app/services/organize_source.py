@@ -77,6 +77,42 @@ class DownloadScope:
         return cls(root, torrent, names)
 
 
+def collect_originals(payload: NotificationPayload, downloader: Any) -> list[DiskFile]:
+    """Require exact files and sizes. Never infer membership by walking a directory."""
+    scope = DownloadScope.from_payload(payload, downloader)
+    if not scope.names:
+        raise PlanError("原样入库需要下载完成时的文件清单")
+    torrent = scope.torrent
+    excluded = {
+        relative_name(item.file_path) for item in (payload.file_associations.items if payload.file_associations else [])
+        if item.file_role == "excluded"
+    }
+    files: list[DiskFile] = []
+    seen = set()
+    resolved_root = scope.root.resolve()
+    for name, entry in zip(scope.names, payload.files or [], strict=True):
+        path = scope.root / name
+        if torrent and not path.is_relative_to(torrent):
+            path = torrent / name
+        rel = path.relative_to(scope.root).as_posix()
+        if rel in seen:
+            raise PlanError(f"下载清单包含重复路径：{rel}")
+        seen.add(rel)
+        if (name in excluded or rel in excluded or ".pad" in path.relative_to(scope.root).parts
+                or (torrent and path != torrent and path.relative_to(torrent).as_posix() in excluded)):
+            continue
+        size = entry.get("size", entry.get("length"))
+        if type(size) is not int or size < 0:
+            raise PlanError(f"下载清单缺少有效大小：{rel}")
+        try:
+            if path.resolve() != resolved_root / rel or not path.is_file() or path.stat().st_size != size:
+                raise PlanError(f"磁盘文件与下载清单的路径或大小不符：{rel}")
+        except (RuntimeError, OSError) as exc:
+            raise PlanError(f"无法核对下载清单：{rel}") from exc
+        files.append(DiskFile(path=str(path), size=size, rel=rel))
+    return files
+
+
 def collect_files(payload: NotificationPayload, downloader: Any) -> list[DiskFile]:
     scope = DownloadScope.from_payload(payload, downloader)
     if scope.torrent is not None and scope.torrent.is_file():

@@ -38,8 +38,9 @@ class OrganizeRule(Base):
         nullable=False,
     )
     path_template: Mapped[str] = mapped_column(String(1024), nullable=False)
-    # move（默认）| hardlink | copy；hardlink/copy 为保种模式（源文件保留，
-    # 执行后不删任务、恢复快照时停过的做种）。
+    # In preserve mode path_template is a literal, optional library subdirectory.
+    mode: Mapped[str] = mapped_column(String(16), default="standard", server_default="standard", nullable=False)
+    # move | hardlink | copy
     file_op: Mapped[str] = mapped_column(String(16), default="move", nullable=False)
     # True = 计划创建后无需人工确认直接执行；False = 人工在队列里确认。
     auto_execute: Mapped[bool] = mapped_column(

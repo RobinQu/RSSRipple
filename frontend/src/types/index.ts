@@ -1403,6 +1403,8 @@ export interface MediaServerScanResult {
   unbound: number;
 }
 
+export type OrganizeMode = 'standard' | 'preserve';
+
 export interface OrganizeRule {
   id: string;
   name: string;
@@ -1411,6 +1413,7 @@ export interface OrganizeRule {
   /** BoolCondition DSL root; null = match all. */
   filter: BoolCondition | null;
   library_id: string;
+  mode?: OrganizeMode;
   path_template: string;
   file_op: 'move' | 'hardlink' | 'copy';
   auto_execute: boolean;
@@ -1424,6 +1427,7 @@ export interface OrganizeRuleCreate {
   enabled?: boolean;
   filter?: BoolCondition | null;
   library_id: string;
+  mode?: OrganizeMode;
   path_template: string;
   file_op?: 'move' | 'hardlink' | 'copy';
   auto_execute?: boolean;
@@ -1438,6 +1442,7 @@ export interface OrganizeRuleDraft {
   enabled?: boolean;
   filter?: BoolCondition | null;
   library_id: string;
+  mode?: OrganizeMode;
   path_template: string;
   file_op?: 'move' | 'hardlink' | 'copy';
 }
@@ -1478,6 +1483,8 @@ export interface OrganizeOpsSummary {
 }
 
 export interface OrganizePlanListItem {
+  resource_title?: string | null;
+  mode: OrganizeMode | 'undecided';
   id: string;
   revision: number;
   file_op: 'move' | 'hardlink' | 'copy' | null;
@@ -1500,7 +1507,7 @@ export interface OrganizePlanListItem {
   keep_seeding: boolean;
   /** Derived reason a plan stays pending: library/category unset →
       'unclassified'; target library has no volume binding → 'unbound'. */
-  pending_reason: 'unclassified' | 'unbound' | null;
+  pending_reason: 'unclassified' | 'unbound' | 'choose_mode' | null;
 }
 
 export interface OrganizePlanOp {
@@ -1523,6 +1530,7 @@ export interface OrganizeAuditEntry {
 }
 
 export interface OrganizePlanDetail extends OrganizePlanListItem {
+  can_preserve: boolean;
   resource_id: string | null;
   /** Frozen notification snapshot (shape: app/schemas/notification.py). */
   payload: Record<string, unknown>;

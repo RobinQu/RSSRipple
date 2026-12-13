@@ -44,7 +44,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -57,6 +57,7 @@ from app.models.organize_audit import OrganizeAuditEntry
 from app.models.organize_plan import OrganizePlan
 from app.models.organize_plan_op import OrganizePlanOp
 from app.models.organize_rule import OrganizeRule
+from app.models.resource_file_assignment import ResourceFileAssignment
 from app.schemas.notification import NotificationPayload
 from app.services.media_server_service import refresh_library
 from app.services.organize_executor import (
@@ -71,6 +72,7 @@ from app.services.organize_planner import (
     OrganizePlanResult,
     PlanError,
     build_plan,
+    unlinked_video_candidate,
 )
 from app.services.organize_source import (
     cleanup_paths as _cleanup_paths,
@@ -79,6 +81,7 @@ from app.services.organize_source import (
     collect_files as _collect_files,
 )
 from app.services.organize_source import (
+    collect_originals,
     relative_name,
     validate_execution_destinations,
     validate_execution_sources,
@@ -152,6 +155,7 @@ def _rule_ns(rule: OrganizeRule) -> SimpleNamespace:
         filter=rule.filter,
         library_id=rule.library_id,
         path_template=rule.path_template,
+        mode=rule.mode,
         file_op=rule.file_op,
         auto_execute=rule.auto_execute,
     )
@@ -217,7 +221,7 @@ def _library_ns(lib: Library) -> SimpleNamespace:
     )
 
 
-def _synthetic_rule(library_id: str, template: str) -> SimpleNamespace:
+def _synthetic_rule(library_id: str, template: str, mode: str = "standard") -> SimpleNamespace:
     """人工分类/重建时绕开规则匹配、直指目标库的合成规则（first-match 即中）。"""
     return SimpleNamespace(
         id=None,
@@ -227,6 +231,7 @@ def _synthetic_rule(library_id: str, template: str) -> SimpleNamespace:
         filter=None,
         library_id=library_id,
         path_template=template,
+        mode=mode,
         file_op="move",
         auto_execute=False,
     )
@@ -399,6 +404,8 @@ def _collect_and_plan(
     ``source_dir`` 为种子独立目录（平铺/单文件种子为 None），供合集
     回收站 movedir 判定。
     """
+    if unlinked_video_candidate(payload):
+        return build_plan(payload, collect_originals(payload, downloader), rules, libraries)
     disk_files = _collect_files(payload, downloader)
     if recovered:
         # Never interpret a partial directory or changed download as the
@@ -536,7 +543,7 @@ async def _plan_one(
     )
     pending_cache: tuple[str, str] | None = None
     try:
-        if not payload.files:
+        if not payload.files and not unlinked_video_candidate(payload):
             # 快照缺 files（生成时 RPC 不可用等）：回退 torrent 文件清单做
             # 精确匹配，让平铺在共享下载根的单文件种子也能定位。
             resolved = await _resolve_manifest(db, payload)
@@ -589,7 +596,7 @@ async def _plan_one(
         payload=notification.payload,
         file_op=result.rule.file_op if result.rule else None,
         config_revision=config_revision,
-        needs_category=result.needs_category,
+        needs_category=result.needs_category, mode=result.mode,
     )
     for i, op in enumerate(result.ops):
         plan.ops.append(
@@ -607,7 +614,7 @@ async def _plan_one(
         db, plan.id, "plan_created",
         {"notification_id": notification.id, "ops": len(result.ops),
          "uncategorized": result.uncategorized,
-         "needs_category": result.needs_category},
+         "needs_category": result.needs_category, "mode": result.mode},
     )
     await db.commit()
     await _persist_torrent_cache(pending_cache)
@@ -658,7 +665,7 @@ async def _rebuild_plan(
     expected_revision = plan.revision
     payload = NotificationPayload.model_validate(notification.payload)
     recovered = (
-        plan.status == "failed"
+        (plan.status == "failed" or plan.mode == "undecided")
         and (plan.payload.get("file_associations") or {}).get("status") in ("partial", "unavailable")
         and payload.file_associations is not None and payload.file_associations.status == "complete"
     )
@@ -668,15 +675,19 @@ async def _rebuild_plan(
     )
     pending_cache: tuple[str, str] | None = None
     try:
-        if not payload.files:
+        if not payload.files and not unlinked_video_candidate(payload):
             resolved = await _resolve_manifest(db, payload)
             if resolved:
                 manifest, pending_cache = resolved
                 payload = payload.model_copy(update={"files": manifest})
         downloader = await _resolve_downloader(db, payload)
-        category = plan.category
+        # A preserve subdirectory must never leak into a movie category on relinking.
+        category = None if plan.mode == "preserve" else plan.category
         if plan.library_id and plan.manual_destination and plan.library_id in libraries:
-            synthetic = _synthetic_rule(plan.library_id, _preset_template(payload))
+            if plan.mode == "preserve" and unlinked_video_candidate(payload):
+                synthetic = _synthetic_rule(plan.library_id, plan.category or "", "preserve")
+            else:
+                synthetic = _synthetic_rule(plan.library_id, _preset_template(payload))
             if keep_seeding:
                 synthetic.file_op = (
                     plan.file_op if plan.file_op in ("hardlink", "copy") else "hardlink"
@@ -697,7 +708,8 @@ async def _rebuild_plan(
             select(OrganizePlanOp.id).where(OrganizePlanOp.plan_id == plan.id).limit(1)
         ) and await reserve_revision(
             db, plan, expected_revision=expected_revision, config_revision=config_revision,
-            states=("failed",), payload=notification.payload, error_message=str(e)[:2048],
+            states=("failed", "pending"), status="failed", mode="standard",
+            payload=notification.payload, error_message=str(e)[:2048],
         ):
             _audit(db, plan.id, "plan_failed", {"notification_id": notification.id, "error": str(e)})
             await db.commit()
@@ -712,7 +724,7 @@ async def _rebuild_plan(
         db, plan, expected_revision=expected_revision, config_revision=config_revision,
         states=("pending", "failed"), status="pending", owner_token=None,
         file_op=result.rule.file_op if result.rule else None,
-        needs_category=result.needs_category,
+        needs_category=result.needs_category, mode=result.mode,
     ):
         return "skipped"
     plan.config_revision = config_revision
@@ -742,6 +754,7 @@ async def _rebuild_plan(
         # 且 library 已指定）走合成规则分支，不会落到这里。
         plan.rule_id = None
         plan.library_id = None
+        plan.category = None
     plan.payload = notification.payload
     plan.status = "pending"
     plan.error_message = None
@@ -753,6 +766,7 @@ async def _rebuild_plan(
             "ops": len(result.ops),
             "uncategorized": result.uncategorized,
             "competing_episode": competing,
+            "mode": result.mode,
         },
     )
     await db.commit()
@@ -910,6 +924,36 @@ async def execute_plan(db, plan_id: str) -> OrganizePlan:
     return await finish_before_cancel(owned())
 
 
+def _still_unlinked():
+    return (
+        FileResource.series_id.is_(None), FileResource.movie_id.is_(None),
+        FileResource.collection_id.is_(None), FileResource.audio_work_id.is_(None),
+        ~FileResource.work_links.any(),
+        ~FileResource.file_assignments.any(
+            ResourceFileAssignment.series_id.is_not(None) | ResourceFileAssignment.movie_id.is_not(None)
+        ),
+    )
+
+
+async def _check_preserve_task(db, plan: OrganizePlan, payload: NotificationPayload) -> None:
+    """A delayed, unlinked notification cannot supersede a newer work association."""
+    if not unlinked_video_candidate(payload) or not payload.task:
+        raise OrganizeError("原样入库缺少有效的下载快照")
+    resource_id = await db.scalar(
+        select(FileResource.id)
+        .join(DownloadTask, DownloadTask.file_resource_id == FileResource.id)
+        .join(DownloadNotification, DownloadNotification.download_task_id == DownloadTask.id)
+        .where(
+            DownloadNotification.id == plan.notification_id,
+            DownloadTask.id == payload.task.download_task_id,
+            FileResource.id == payload.resource.id,
+            *_still_unlinked(),
+        )
+    )
+    if resource_id is None:
+        raise OrganizeError("下载任务或作品关联已变化，请刷新整理计划")
+
+
 async def _execute_plan_owned(db, plan_id: str) -> OrganizePlan:
     """执行单个计划（幂等）。返回执行后的计划。
 
@@ -979,6 +1023,8 @@ async def _execute_plan_owned(db, plan_id: str) -> OrganizePlan:
         if library_view.path_error:
             raise OrganizeError(f"媒体库路径无效：{library_view.path_error}")
         payload = NotificationPayload.model_validate(plan.payload)
+        if plan.mode == "preserve":
+            await _check_preserve_task(db, plan, payload)
         download_task_id = payload.task.download_task_id if payload.task else None
         keep_seeding = await _resolve_keep_seeding(db, payload)
         if keep_seeding and file_op == "move":
@@ -1000,6 +1046,8 @@ async def _execute_plan_owned(db, plan_id: str) -> OrganizePlan:
             )
             for op in ops
         ]
+        if plan.mode == "preserve" and not any(op.op_type == "move" for op in exec_ops):
+            raise OrganizeError("原样入库缺少文件操作，请重新生成计划")
         downloader = await _resolve_downloader(db, payload)
         try:
             await asyncio.to_thread(
@@ -1077,7 +1125,12 @@ async def _execute_plan_owned(db, plan_id: str) -> OrganizePlan:
             plan.status = "done"
             plan.executed_at = utcnow()
             plan.error_message = None
-            _audit(db, plan.id, "execute", {"status": "done"})
+            if plan.mode == "preserve" and payload.resource and payload.resource.id:
+                await db.execute(update(FileResource).where(
+                    FileResource.id == payload.resource.id,
+                    *_still_unlinked(),
+                ).values(preserved_at=plan.executed_at).execution_options(synchronize_session=False))
+            _audit(db, plan.id, "execute", {"status": "done", "mode": plan.mode})
         else:
             plan.status = "failed"
             plan.error_message = (outcome.error or "")[:2000]
@@ -1158,6 +1211,7 @@ async def classify_plan(
     library_id: str,
     category: str | None = None,
     file_op: str | None = None,
+    mode: str | None = None,
 ) -> OrganizePlan:
     """待分类计划人工指定 library（和/或 category）后重渲染全部 op 的 dst。
 
@@ -1189,7 +1243,10 @@ async def classify_plan(
 
     rule = await db.get(OrganizeRule, plan.rule_id, populate_existing=True) if plan.rule_id else None
     payload = NotificationPayload.model_validate(plan.payload)
-    template = rule.path_template if rule is not None else _preset_template(payload)
+    preserve = (mode or plan.mode) == "preserve"
+    if preserve != unlinked_video_candidate(payload):
+        raise OrganizeError("原样入库仅适用于未关联作品的视频，请选择对应整理方式或补全作品关联")
+    template = (category or "") if preserve else (rule.path_template if rule else _preset_template(payload))
 
     ops = (
         await db.execute(
@@ -1206,7 +1263,14 @@ async def classify_plan(
         if op.op_type in ("move", "keep")
     ]
     pending_cache: tuple[str, str] | None = None
-    if not disk_files:
+    if preserve:
+        await _check_preserve_task(db, plan, payload)
+        try:
+            downloader = await _resolve_downloader(db, payload)
+            disk_files = await asyncio.to_thread(collect_originals, payload, downloader)
+        except PlanError as e:
+            raise OrganizeError(str(e)) from e
+    elif not disk_files:
         try:
             if not payload.files:
                 # 与规划/重建同一回退：torrent 清单精确匹配（平铺单文件种子、
@@ -1230,8 +1294,9 @@ async def classify_plan(
             file_op = rule.file_op if rule and rule.file_op in ("hardlink", "copy") else "hardlink"
     elif file_op is not None and file_op not in ("move", "hardlink", "copy"):
         raise OrganizeError("无效的整理方式")
-    syn_rule = _synthetic_rule(library.id, template)
-    syn_rule.file_op = file_op or (rule.file_op if rule else "move")
+    syn_rule = _synthetic_rule(library.id, template, "preserve" if preserve else "standard")
+    default_op = plan.file_op if preserve and plan.mode == "preserve" else None
+    syn_rule.file_op = file_op or default_op or (rule.file_op if rule else "move")
     # 旧计划的 movedir（合集回收站）op 携带着种子目录信息，重渲染时保留
     # 语义：目标按新库的回收站配置重算；新库未配置回收站则自然消失。
     source_dir = next((op.src for op in ops if op.op_type == "movedir"), None)
@@ -1249,10 +1314,12 @@ async def classify_plan(
     if not await reserve_revision(
         db, plan, expected_revision=expected_revision, config_revision=config_revision,
         states=("pending", "failed"), status="pending", owner_token=None,
-        file_op=syn_rule.file_op, needs_category=False,
+        file_op=syn_rule.file_op, needs_category=False, mode=result.mode,
     ):
         raise OrganizeError("计划或整理配置已变更，请刷新后重试")
     plan.config_revision = config_revision
+    if preserve:
+        plan.rule_id = None
     plan.manual_destination = plan.rule_id is None
     for op in ops:
         await db.delete(op)
@@ -1271,7 +1338,7 @@ async def classify_plan(
     _audit(
         db, plan.id, "classify",
         {"library_id": library.id, "category": result.category,
-         "file_op": syn_rule.file_op, "ops": len(result.ops)},
+         "file_op": syn_rule.file_op, "mode": result.mode, "ops": len(result.ops)},
     )
     await db.commit()
     await _persist_torrent_cache(pending_cache)

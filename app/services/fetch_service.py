@@ -164,6 +164,8 @@ def _is_retry_eligible(resource: FileResource, now) -> bool:
       * ``not_found`` (source had no match) → after ``NOT_FOUND_RETRY_DAYS``;
       * unknown failure type or missing timestamp → eligible (re-evaluate).
     """
+    if getattr(resource, "preserved_at", None) is not None:
+        return False
     attempts = int(getattr(resource, "metadata_attempts", 0) or 0)
     if attempts == 0:
         return True
@@ -655,8 +657,8 @@ async def _backfill_unmatched_resources(
     """
     now = utcnow()
     criteria = FileResource.channel_id == channel.id
-    if force:
-        criteria = FileResource.channel_id == channel.id
+    if not force:
+        criteria = and_(criteria, FileResource.preserved_at.is_(None))
     if exclude_ids:
         criteria = and_(criteria, FileResource.id.not_in(exclude_ids))
     query = (
@@ -755,6 +757,7 @@ async def backfill_unmatched_resources_global(db: AsyncSession, limit: int = MAX
         )
         .where(
             Channel.url != MANUAL_CHANNEL_URL,
+            FileResource.preserved_at.is_(None),
             or_(Channel.metadata_agent_enabled.is_(True), has_work),
         )
         .order_by(

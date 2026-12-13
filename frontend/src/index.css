@@ -630,6 +630,32 @@ a:hover {
   padding-top: 4px;
 }
 
+.organize-plan-options {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--rr-border-soft);
+  border-radius: 10px;
+}
+
+.organize-plan-options .ant-segmented-item-label {
+  white-space: normal;
+  line-height: 1.35;
+  padding-block: 8px;
+}
+
+.organize-plan-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 12px;
+}
+
+.organize-plan-fields label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
 .pending-resource-header {
   display: flex;
   align-items: flex-start;

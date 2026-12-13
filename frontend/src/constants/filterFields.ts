@@ -33,6 +33,7 @@ export const FILTER_FIELD_META = [
   // backend but the UI treats them as enums so users pick from a fixed list.
   { name: 'episode_confidence', type: 'string', resourceLevel: true },
   { name: 'content_type', type: 'string', resourceLevel: true },
+  { name: 'title_raw', type: 'string', resourceLevel: true },
   { name: 'title_cn', type: 'string', resourceLevel: true },
   { name: 'title_en', type: 'string', resourceLevel: true },
   { name: 'search_title', type: 'string', resourceLevel: true },

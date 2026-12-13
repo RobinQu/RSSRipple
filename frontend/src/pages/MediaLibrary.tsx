@@ -1,3 +1,4 @@
+import OrganizeOpTag from '../components/OrganizeOpTag';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -197,12 +198,6 @@ export default function MediaLibrary() {
     });
   };
 
-  const opTypeTag = (opType: string): { color?: string; label: string } => {
-    if (opType === 'move') return { color: 'green', label: t('organize.opMove') };
-    if (opType === 'movedir') return { color: 'blue', label: t('organize.opMovedir') };
-    return { color: undefined, label: t('organize.opKeep') };
-  };
-
   // ------------------------------------------------------------ Server actions
   const handleToggleServer = async (record: MediaServerListItem, enabled: boolean) => {
     const r = await mediaServersApi.update(record.id, { enabled });
@@ -303,8 +298,10 @@ export default function MediaLibrary() {
       key: 'status',
       width: 150,
       render: (v: string, record) => (
-        <Space size={6}>
+        <Space size={6} wrap>
           <StatusBadge status={v} />
+          {record.pending_reason === 'choose_mode' && <Tag color="orange">{t('organize.chooseMode')}</Tag>}
+          {record.mode === 'preserve' && <Tag color="blue">{t('organize.preserveMode')}</Tag>}
           {record.pending_reason === 'unclassified' && (
             <Tag color="orange">{t('organize.uncategorizedTag')}</Tag>
           )}
@@ -321,7 +318,7 @@ export default function MediaLibrary() {
       render: (_, record) => (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
           <Text ellipsis={{ tooltip: record.rule_name || undefined }}>
-            {record.rule_name ?? t('format.dash')}
+            {record.rule_name ?? record.resource_title ?? t('format.dash')}
           </Text>
           <Text type="secondary" style={{ fontSize: 12 }}>
             {record.file_op && ['move', 'hardlink', 'copy'].includes(record.file_op)
@@ -353,16 +350,15 @@ export default function MediaLibrary() {
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
             {preview.map((op) => {
-              const tag = opTypeTag(op.op_type);
               return (
                 <div key={op.id} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', minWidth: 0 }}>
-                  <Tag color={tag.color} style={{ margin: 0, flexShrink: 0 }}>{tag.label}</Tag>
+                  <OrganizeOpTag type={op.op_type} fileOp={record.file_op} />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <OrganizeOpPaths
                       src={op.src}
                       dst={op.dst}
                       srcRelocated={
-                        record.status === 'done' &&
+                        record.status === 'done' && record.file_op === 'move' &&
                         (op.op_type === 'move' || op.op_type === 'movedir')
                       }
                     />

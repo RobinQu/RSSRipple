@@ -207,6 +207,8 @@ resource_file_assignments              # 文件级映射：torrent 清单条目 
 
 序列化：`GET/PATCH/PUT` 单资源端点返回 `FileResourceDetailResponse`（在基础 schema 上附 `work_links[]` + `file_assignments[]`，需 `_DETAIL_LOAD_OPTIONS` selectinload）；列表端点保持精简基础 schema。
 
+`FileResource.preserved_at` 为可空 UTC 时间，标记原样入库已经成功。当用户在向导中关联作品或合集时清空。保留原始匹配结果和指派。
+
 `FileResource.confirmation_ignored_at`：仅表示用户在 Dashboard 单个或批量永久忽略「文件资源元数据确认」的 UTC 时间。后台重解析不再写入或清除此列；人工忽略不会因任务成功、失败或重试消失。资源仍可在频道页检索和修订。临时隐藏由独立 `ResourceReparseRequest` 决定：请求存在且 `error_message IS NULL` 时暂不显示待确认；队列投递故障时显示待确认，人工忽略仍优先。
 
 `AppLog`（`app_logs`）承载外部依赖自动重试耗尽后的应用异常：UUID 主键；`category ∈ {metadata,torrent,magnet,listing}`；`severity/message`；可空 `resource_id/channel_id`（均 ON DELETE CASCADE）；`attempts`；`status ∈ {failed,retrying,resolved}`；`retry_count/last_retried_at/resolved_at`；`created_at/updated_at`。同一资源与类别只更新当前 failed/retrying 记录，成功后写 resolved。Dashboard 排除 transient 元数据失败及存在 failed/retrying 日志的资源，不把外部故障当作人工元数据确认。每日清理按 `updated_at` 删除超过 `APP_LOG_RETENTION_DAYS`（默认 7 天）的记录。`(resource_id,category,status)` 与 `(updated_at,id)` 索引支撑队列过滤和保留清理。
@@ -946,6 +948,8 @@ class FtsOutbox(Base):
 
 
 ## 整理计划版本与配置单例
+
+`OrganizeRule.mode` 和 `OrganizePlan.mode` 均为 `VARCHAR(16) NOT NULL DEFAULT 'standard'`。规则可选 `preserve`，以 `path_template` 保存静态子目录。计划另有 `undecided` 表示待选择整理方式，原样计划的 `category` 保存子目录。
 
 整理模型完整关系见 [file-organization.md](file-organization.md)。`OrganizePlan` 增加可空 String(16) `file_op`、非空 Boolean `needs_category`/`manual_destination`（服务端 false）、非空 BigInteger `revision`（服务端 0）、可空 BigInteger `config_revision`、可空 String(36) `owner_token`。历史未知模式保留 NULL，执行前重建或拒绝；不能迁移成 move。
 

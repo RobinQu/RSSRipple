@@ -18,7 +18,7 @@ const EXPECTED_FIELDS = [
   'subtitle_groups', 'subtitle_group', 'resolution', 'source', 'video_codec',
   'audio_codec', 'subtitle_type', 'container', 'file_size', 'episode',
   'season', 'episode_start', 'episode_end', 'absolute_episode', 'is_batch',
-  'subtitle_langs', 'episode_confidence', 'content_type', 'title_cn',
+  'subtitle_langs', 'episode_confidence', 'content_type', 'title_raw', 'title_cn',
   'title_en', 'search_title', 'movie.rating', 'movie.year', 'movie.genre',
   'movie.collection', 'movie.is_anime', 'series.rating', 'series.year',
   'series.genre', 'series.collection', 'series.is_anime', 'collection',
@@ -34,7 +34,7 @@ const EXPECTED_TYPES = {
   subtitle_group: 'string', subtitle_groups: 'list', resolution: 'string',
   source: 'string', video_codec: 'string', audio_codec: 'string',
   subtitle_type: 'string', container: 'string', episode_confidence: 'string',
-  content_type: 'string', title_cn: 'string', title_en: 'string',
+  content_type: 'string', title_raw: 'string', title_cn: 'string', title_en: 'string',
   search_title: 'string', file_size: 'number', episode: 'number',
   season: 'number', episode_start: 'number', episode_end: 'number',
   absolute_episode: 'number', is_batch: 'bool', subtitle_langs: 'list',
@@ -50,7 +50,7 @@ const EXPECTED_RESOURCE_LEVEL = [
   'subtitle_groups', 'subtitle_group', 'resolution', 'source', 'video_codec',
   'audio_codec', 'subtitle_type', 'subtitle_langs', 'container', 'file_size',
   'episode', 'season', 'episode_start', 'episode_end', 'absolute_episode',
-  'is_batch', 'episode_confidence', 'title_cn', 'title_en', 'search_title',
+  'is_batch', 'episode_confidence', 'title_raw', 'title_cn', 'title_en', 'search_title',
   'content_type', 'collection',
 ];
 assert.deepEqual(

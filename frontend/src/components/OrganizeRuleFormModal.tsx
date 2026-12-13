@@ -1,3 +1,4 @@
+import OrganizeOpTag from './OrganizeOpTag';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -57,6 +58,7 @@ export default function OrganizeRuleFormModal({
   const { message } = App.useApp();
   const [form] = Form.useForm();
   const [saving, setSaving] = useState(false);
+  const preserve = Form.useWatch('mode', form) === 'preserve';
 
   // null filter = match all; the switch toggles the FilterBuilder on/off.
   const [filterEnabled, setFilterEnabled] = useState(false);
@@ -76,7 +78,9 @@ export default function OrganizeRuleFormModal({
         priority: rule?.priority ?? 100,
         enabled: rule?.enabled ?? true,
         library_id: rule?.library_id ?? fixedLibraryId ?? undefined,
-        path_template: rule?.path_template ?? '',
+        mode: rule?.mode ?? 'standard',
+        subdir: rule?.mode === 'preserve' ? rule.path_template : '',
+        path_template: rule?.mode === 'preserve' ? '' : rule?.path_template ?? '',
         file_op: rule?.file_op ?? 'move',
         auto_execute: rule?.auto_execute ?? false,
       });
@@ -100,13 +104,18 @@ export default function OrganizeRuleFormModal({
         return;
       }
     }
+    if (preserve && values.auto_execute && !currentFilter()) {
+      message.error(t('organize.preserveNeedsFilter'));
+      return;
+    }
     const body = {
       name: values.name.trim(),
       priority: values.priority ?? 100,
       enabled: values.enabled ?? true,
       filter: currentFilter(),
       library_id: fixedLibraryId ?? values.library_id,
-      path_template: values.path_template.trim(),
+      mode: values.mode,
+      path_template: (preserve ? values.subdir ?? '' : values.path_template).trim(),
       file_op: values.file_op ?? 'move',
       auto_execute: values.auto_execute ?? false,
     };
@@ -139,10 +148,11 @@ export default function OrganizeRuleFormModal({
         name: values.name || 'preview',
         filter: currentFilter(),
         library_id: values.library_id,
-        path_template: values.path_template.trim(),
+        mode: values.mode,
+        path_template: (preserve ? values.subdir ?? '' : values.path_template).trim(),
         file_op: values.file_op ?? 'move',
       },
-      category: previewCategory.trim() || null,
+      category: preserve ? null : previewCategory.trim() || null,
     });
     setPreviewing(false);
     if (res.success) {
@@ -158,12 +168,7 @@ export default function OrganizeRuleFormModal({
       dataIndex: 'op_type',
       key: 'op_type',
       width: 80,
-      render: (v: string) =>
-        v === 'move' ? (
-          <Tag color="green">{t('organize.opMove')}</Tag>
-        ) : (
-          <Tag>{t('organize.opKeep')}</Tag>
-        ),
+      render: (v: string) => <OrganizeOpTag type={v} fileOp={previewResult?.file_op} />,
     },
     {
       title: t('organize.src'),
@@ -208,7 +213,7 @@ export default function OrganizeRuleFormModal({
       width={920}
       destroyOnHidden
     >
-      <Form form={form} layout="vertical" style={{ marginTop: 12 }}>
+      <Form form={form} layout="vertical" style={{ marginTop: 12 }} onValuesChange={() => setPreviewResult(null)}>
         <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
           <Form.Item
             name="name"
@@ -263,22 +268,38 @@ export default function OrganizeRuleFormModal({
             placeholder={t('organize.selectLibrary')}
           />
         </Form.Item>
-        <Form.Item
-          name="path_template"
-          label={t('libraries.template')}
-          rules={[{ required: true, message: t('libraries.templateRequired') }]}
-        >
-          <Input.TextArea rows={2} style={{ fontFamily: 'monospace' }} />
+        <Form.Item name="mode" label={t('organize.mode')}>
+          <Segmented
+            options={[
+              { value: 'standard', label: t('organize.standardMode') },
+              { value: 'preserve', label: t('organize.preserveMode') },
+            ]}
+          />
         </Form.Item>
-        <Space size={8} style={{ marginBottom: 16, flexWrap: 'wrap' }}>
-          <Text type="secondary">{t('libraries.presets')}</Text>
-          <Button size="small" onClick={() => form.setFieldValue('path_template', ORGANIZE_PRESET_TV)}>
-            {t('libraries.presetTv')}
-          </Button>
-          <Button size="small" onClick={() => form.setFieldValue('path_template', ORGANIZE_PRESET_MOVIE)}>
-            {t('libraries.presetMovie')}
-          </Button>
-        </Space>
+        {preserve ? (
+          <Form.Item name="subdir" label={t('organize.subdir')} extra={t('organize.preserveRuleHint')}>
+            <Input maxLength={255} placeholder={t('organize.subdirHint')} />
+          </Form.Item>
+        ) : (
+          <>
+            <Form.Item
+              name="path_template"
+              label={t('libraries.template')}
+              rules={[{ required: true, message: t('libraries.templateRequired') }]}
+            >
+              <Input.TextArea rows={2} style={{ fontFamily: 'monospace' }} />
+            </Form.Item>
+            <Space size={8} style={{ marginBottom: 16, flexWrap: 'wrap' }}>
+              <Text type="secondary">{t('libraries.presets')}</Text>
+              <Button size="small" onClick={() => form.setFieldValue('path_template', ORGANIZE_PRESET_TV)}>
+                {t('libraries.presetTv')}
+              </Button>
+              <Button size="small" onClick={() => form.setFieldValue('path_template', ORGANIZE_PRESET_MOVIE)}>
+                {t('libraries.presetMovie')}
+              </Button>
+            </Space>
+          </>
+        )}
         <Form.Item label={t('libraries.filter')}>
           <Space direction="vertical" style={{ width: '100%' }} size={8}>
             <Space size={8}>
@@ -311,12 +332,14 @@ export default function OrganizeRuleFormModal({
           onChange={(e) => setPreviewId(e.target.value)}
           placeholder={t('libraries.previewIdPlaceholder')}
         />
-        <Input
-          style={{ width: 160 }}
-          value={previewCategory}
-          onChange={(e) => setPreviewCategory(e.target.value)}
-          placeholder={t('organize.categoryOptional')}
-        />
+        {!preserve && (
+          <Input
+            style={{ width: 160 }}
+            value={previewCategory}
+            onChange={(e) => setPreviewCategory(e.target.value)}
+            placeholder={t('organize.categoryOptional')}
+          />
+        )}
         <Button onClick={runPreview} loading={previewing}>
           {t('libraries.previewRun')}
         </Button>

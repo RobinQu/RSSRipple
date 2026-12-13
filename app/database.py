@@ -564,6 +564,9 @@ _EPISODE_SEASON_VIOLATIONS_SQL = (
 # no JSONB and spells boolean defaults ``0``/``FALSE`` differently).
 _LIGHT_COLUMN_ADDITIONS: tuple[tuple[str, str, str | tuple[str, str]], ...] = (
     ("organize_configuration", "lock_domain", "VARCHAR(36)"),
+    ("organize_rules", "mode", "VARCHAR(16) NOT NULL DEFAULT 'standard'"),
+    ("organize_plans", "mode", "VARCHAR(16) NOT NULL DEFAULT 'standard'"),
+    ("file_resources", "preserved_at", ("DATETIME", "TIMESTAMP")),
     ("organize_plans", "file_op", "VARCHAR(16)"),
     ("organize_plans", "needs_category", "BOOLEAN NOT NULL DEFAULT FALSE"),
     ("organize_plans", "manual_destination", "BOOLEAN NOT NULL DEFAULT FALSE"),

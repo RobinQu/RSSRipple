@@ -4,6 +4,7 @@ import type {
   LibraryListItem,
   LibraryUpdate,
   OrganizeAuditEntry,
+  OrganizeMode,
   OrganizePlanDetail,
   OrganizePlanListItem,
   OrganizePreviewRequest,
@@ -50,7 +51,8 @@ export const organizeApi = {
   classifyPlan: (id: string, body: {
     library_id: string;
     category?: string | null;
-    file_op?: 'hardlink' | 'copy';
+    mode?: OrganizeMode;
+    file_op?: 'move' | 'hardlink' | 'copy';
   }) =>
     api.post<OrganizePlanListItem>(`/organize/plans/${id}/classify`, body),
   cancelPlan: (id: string, opts?: { delete_task?: boolean; delete_data?: boolean }) =>

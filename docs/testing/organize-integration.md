@@ -26,6 +26,8 @@ uv run pytest tests/integration/organize -q
   单集用例会断言 `remove_torrent(..., delete_data=False)` 与任务转
   `cancelled`、源目录自底向上清空且下载根保留。
 
+`test_manual_unlinked_video_preserves_name_end_to_end` 从无 Agent、无作品的已完成任务触发通知，验证原始标题筛选、下载器卷翻译、原名入库、任务清理和资源完成标记。
+
 该目录会被 `docker-compose.test.yml` 的 test-runner 一并收集（只按路径
 `tests/integration/` 选择，无额外环境需求）。
 

@@ -15,7 +15,7 @@ from app.models.organize_rule import OrganizeRule
 from app.models.storage_volume import StorageVolume
 
 _FIELDS = {
-    OrganizeRule: {"priority", "enabled", "filter", "library_id", "path_template", "file_op", "auto_execute"},
+    OrganizeRule: {"priority", "enabled", "filter", "library_id", "mode", "path_template", "file_op", "auto_execute"},
     Library: {"volume_id", "root_subpath", "recycle_subpath", "subtitle_lang_map", "media_server_id", "section_key"},
     StorageVolume: {"mount_path"},
     DownloaderInstance: {"download_dir", "volume_id", "volume_subpath"},

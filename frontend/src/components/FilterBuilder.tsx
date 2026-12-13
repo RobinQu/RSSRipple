@@ -131,7 +131,7 @@ function useFieldOptions(t: TFunction, allowedFields?: FilterField[] | null) {
     'episode', 'season', 'episode_start', 'episode_end', 'absolute_episode',
     'is_batch', 'episode_confidence',
   ];
-  const title_fields: FilterField[] = ['title_cn', 'title_en', 'search_title'];
+  const title_fields: FilterField[] = ['title_raw', 'title_cn', 'title_en', 'search_title'];
   // content_type 与资源级 collection（franchise 包直挂合集）都刻画
   // 「资源是什么/属于哪个系列」，归入作品类型分组。
   const work_type_fields: FilterField[] = ['content_type', 'collection'];

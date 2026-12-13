@@ -47,7 +47,7 @@ TOTP 秘钥与 Cookie 签名秘钥在首次启动时自动生成并持久化到 
 
 | Method | Path | 说明 |
 |--------|------|------|
-| GET | `/dashboard/overview` | 非实时概览：活跃 Agent/频道数、按活动任务数排序的 Top4 Agent 精简摘要、三类待办的独立服务端分页。Query：`decision_page`/`confirmation_page`/`plan_page`（默认 1）及共享 `page_size`（默认 10，最大 100）。`pending_plans` 统计并返回 pending + failed 的 organize 计划（failed 为确定性拒绝，供人工重试/取消）。待确认项按资源本地字段 + 作品表反查两级收窄候选，再按批校验权威策略，仅为当前页加载完整关系图 |
+| GET | `/dashboard/overview` | 非实时概览：活跃 Agent/频道数、按活动任务数排序的 Top4 Agent 精简摘要、三类待办的独立服务端分页。Query：`decision_page`/`confirmation_page`/`plan_page`（默认 1）及共享 `page_size`（默认 10，最大 100）。原样入库成功的资源退出元数据待确认，`pending_plans` 统计并返回 pending + failed 的 organize 计划（failed 为确定性拒绝，供人工重试/取消）。待确认项按资源本地字段 + 作品表反查两级收窄候选，再按批校验权威策略，仅为当前页加载完整关系图 |
 | GET | `/dashboard/downloads` | 实时下载快照：`active_download_count` + `active_download_groups`。下载器 RPC 并发且单实例最多等待 2 秒；失败时已跟踪任务保留数据库速度，无法读取的未跟踪种子跳过 |
 | GET | `/dashboard` | 向后兼容聚合响应，合并 overview 与 downloads；SPA 不轮询此端点 |
 | POST | `/dashboard/todos/ignore` | 单个或批量忽略同类待办。Body：`{kind: "decision"|"confirmation"|"plan", ids: string[1..100]}`。decision→`skipped`；confirmation→资源写 `confirmation_ignored_at`，永久退出待确认列表但不删除资源；plan→`cancelled` 并追加 organize audit。响应 `{requested, ignored, unchanged}` |
@@ -417,9 +417,9 @@ Library 为媒体服务器**扫描派生**（R2），收敛为只读 + 局部更
 | Method | Path | 说明 |
 |--------|------|------|
 | GET | `/organize-rules` | 规则列表（priority 升序、created_at 稳定排序；first-match-wins 的求值顺序） |
-| POST | `/organize-rules` | 创建 → **201**；`filter` 经 `validate_filter_config`（非法结构/取值操作符空 value → 422）；`path_template` 经 `validate_template`（非法占位符/绝对路径/`..` 段 → 422）；`file_op` 限 `move`/`hardlink`/`copy`（其他 → 422；hardlink/copy 为保种模式，见 file-organization.md 清理策略分流）；`library_id` 不存在 → 404 |
+| POST | `/organize-rules` | 创建 → **201**；`filter` 经 `validate_filter_config`（非法结构/取值操作符空 value → 422）；`mode` 默认 `standard`，此模式下 `path_template` 经 `validate_template`（非法占位符/绝对路径/`..` 段 → 422）；`file_op` 限 `move`/`hardlink`/`copy`（其他 → 422；hardlink/copy 为保种模式，见 file-organization.md 清理策略分流）；`library_id` 不存在 → 404 |
 | GET | `/organize-rules/{id}` | 详情 |
-| PUT | `/organize-rules/{id}` | 部分更新（含 priority 调整；filter/模板/library 同上校验） |
+| PUT | `/organize-rules/{id}` | 校验部分更新合并后的规则。`filter:null` 清空筛选。原样入库的 `mode=preserve` 允许 `path_template` 为空或 255 字以内的安全相对子目录，自动执行需设置筛选条件。创建和预览使用相同路径校验 |
 | DELETE | `/organize-rules/{id}` | 删除；已有计划的 `rule_id` SET NULL 保留历史 |
 | POST | `/organize-rules/preview` | dry-run 预览：body `{notification_id 或 resource_id（二选一，422/404）, rule?: <规则草稿>, category?}`；按草稿（缺省=当前规则列表 first-match）渲染，返回 `{matched_rule, library, category, needs_category, uncategorized, file_op, keep_seeding, ops:[{op_type, src, dst, size, reason}]}`（`file_op` 为实际生效值；保种任务的 move 草稿/规则预览为 hardlink）；resource_id 形态 best-effort 经下载器 RPC 取文件清单（只读不停种）；规划失败（PlanError）→ 422 带原因；**不落库不动磁盘** |
 
@@ -427,11 +427,11 @@ Library 为媒体服务器**扫描派生**（R2），收敛为只读 + 局部更
 
 | Method | Path | 说明 |
 |--------|------|------|
-| GET | `/organize/plans` | 计划列表（分页；`status`（非法值 422）/`library_id` 过滤；created_at 倒序；列表项不含 payload，带 `revision`/`file_op`/`needs_category`、`rule_name`/`library_name`、`ops_summary {total,move,keep,movedir}` 与派生 `pending_reason: "unclassified" \| "unbound" \| null`——library 未定/缺 category → unclassified，目标库未绑定卷 → unbound，仅 pending 计划派生） |
-| GET | `/organize/plans/{id}` | 详情：完整 payload 快照 + ops 数组 + audit_entries 时间线（同带 `pending_reason`） |
+| GET | `/organize/plans` | 计划列表（分页；`status`（非法值 422）/`library_id` 过滤；created_at 倒序；列表项不含 payload，带 `resource_title`/`mode`（standard、undecided 或 preserve）/`revision`/`file_op`/`needs_category`、`rule_name`/`library_name`、`ops_summary {total,move,keep,movedir}` 与派生 `pending_reason: "choose_mode" \| "unclassified" \| "unbound" \| null`——待选择整理方式 → choose_mode，其余 library 未定/缺 category → unclassified，目标库未绑定卷 → unbound，仅 pending 计划派生） |
+| GET | `/organize/plans/{id}` | 详情：`can_preserve` 标识快照是否未关联，完整 payload 快照 + ops 数组 + audit_entries 时间线（同带 `pending_reason`） |
 | POST | `/organize/plans/{id}/execute` | 后台执行（**202** + 当前状态）；pending/failed 及崩溃遗留 running 可执行，共享锁域内任一进程正在执行的计划 → **409 `ALREADY_RUNNING`**，done/cancelled / 待分类 / 缺 category / 待绑定 → **409 `INVALID_STATE`** |
 | POST | `/organize/plans/execute-batch` | 批量执行 `{plan_ids: [...]}` → `{results: [{plan_id, status}]}`；锁内逐个，单个失败不影响其余 |
-| POST | `/organize/plans/{id}/classify` | 待分类计划人工指定 `{library_id, category?, file_op?}`：重渲染全部 op 的 dst 并复位 pending；保种计划只接受 `hardlink`/`copy`（缺省 hardlink），传入 move → 422；普通计划缺省沿用命中规则/`move`。非 pending/failed → 409；library 不存在 → 404；重渲染失败（如模板含 `{category}` 但未指定）→ 422 |
+| POST | `/organize/plans/{id}/classify` | 待分类计划人工指定 `{library_id, mode?, category?, file_op?}`，选 `preserve` 时 `category` 为可选子目录，重新核对清单，保留原名且不自动执行：重渲染全部 op 的 dst 并复位 pending；保种计划只接受 `hardlink`/`copy`（缺省 hardlink），传入 move → 422；普通计划缺省沿用命中规则/`move`。非 pending/failed → 409；library 不存在 → 404；重渲染失败（如模板含 `{category}` 但未指定）→ 422 |
 | POST | `/organize/plans/{id}/cancel` | 取消 pending/failed 及崩溃遗留 running 计划 → cancelled（记 audit）；共享锁域内任一进程正在执行的计划 → **409 `ALREADY_RUNNING`**；done/cancelled → **409 `INVALID_STATE`**。可选 body `{delete_task, delete_data}`：`delete_task=true` 同时删除关联下载任务（移除下载器 torrent、任务行置 cancelled，保留磁盘数据，与 `DELETE /tasks/{id}?delete_data=false` 共用 `task_cleanup` 实现）；`delete_data=true` 蕴含删除任务并连同磁盘数据一起删除；清理失败不阻断取消，结果随响应 `task_cleaned` 返回（未请求删除时为 null） |
 | GET | `/organize/audit` | 审计条目分页（`plan_id` 过滤；最新在前） |
 

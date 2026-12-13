@@ -878,7 +878,7 @@ async def get_resource(resource_id: str, db: AsyncSession = Depends(get_db)):
     payload = FileResourceDetailResponse.model_validate(resource).model_dump()
     _sort_work_links_payload(payload, resource)
     channel = await db.get(Channel, resource.channel_id)
-    if channel is not None:
+    if channel is not None and resource.preserved_at is None:
         from app.services.resource_confirmation import inspect_resource_confirmation
 
         confirmation = inspect_resource_confirmation(
@@ -1350,6 +1350,8 @@ async def update_resource_associations(
 
     try:
         result = await apply_association_update(db, resource, body)
+        if body.works or body.collection_id:
+            resource.preserved_at = None
     except AssociationValidationError as e:
         await db.rollback()
         # ``meta.step`` tells the edit wizard which step fixes the violation

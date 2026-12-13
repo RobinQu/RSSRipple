@@ -1,3 +1,4 @@
+import OrganizeOpTag from '../components/OrganizeOpTag';
 import { lazy, Suspense, useState, useCallback, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -1005,6 +1006,8 @@ export default function Dashboard() {
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <Space size={8} wrap>
                         <StatusBadge status={p.status} />
+                        {p.pending_reason === 'choose_mode' && <Tag color="orange">{t('organize.chooseMode')}</Tag>}
+                        {p.mode === 'preserve' && <Tag color="blue">{t('organize.preserveMode')}</Tag>}
                         {p.pending_reason === 'unclassified' && (
                           <Tag color="orange">{t('organize.uncategorizedTag')}</Tag>
                         )}
@@ -1012,6 +1015,11 @@ export default function Dashboard() {
                           <Tag color="volcano">{t('organize.unboundTag')}</Tag>
                         )}
                       </Space>
+                      {p.resource_title && !p.ops_summary.total && (
+                        <div style={{ marginTop: 4, overflowWrap: 'anywhere' }}>
+                          <Text strong>{p.resource_title}</Text>
+                        </div>
+                      )}
                       <div style={{ fontSize: 12, color: 'var(--rr-text-muted)', marginTop: 4 }}>
                         <Link to="/media-library">
                           <Text style={{ fontSize: 12 }}>{p.rule_name ?? t('format.dash')}</Text>
@@ -1065,17 +1073,9 @@ export default function Dashboard() {
                   {preview.length > 0 && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                       {preview.map((op) => {
-                        const color =
-                          op.op_type === 'move' ? 'green' : op.op_type === 'movedir' ? 'blue' : undefined;
-                        const label =
-                          op.op_type === 'move'
-                            ? t('organize.opMove')
-                            : op.op_type === 'movedir'
-                              ? t('organize.opMovedir')
-                              : t('organize.opKeep');
                         return (
                           <div key={op.id} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', minWidth: 0 }}>
-                            <Tag color={color} style={{ margin: 0, flexShrink: 0 }}>{label}</Tag>
+                            <OrganizeOpTag type={op.op_type} fileOp={p.file_op} />
                             <div style={{ flex: 1, minWidth: 0 }}>
                               <OrganizeOpPaths src={op.src} dst={op.dst} />
                             </div>

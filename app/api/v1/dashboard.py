@@ -591,6 +591,7 @@ async def _page_pending_confirmations(
     )).scalars().all())
     base_filters = (
         FileResource.confirmation_ignored_at.is_(None),
+        FileResource.preserved_at.is_(None),
         FileResource.metadata_failure_type.is_distinct_from("transient"),
     )
     candidates = await _collect_confirmation_candidates(db, base_filters)

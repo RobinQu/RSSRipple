@@ -343,9 +343,10 @@ export default function LibrarySettingsDrawer({
               code
               style={{ fontSize: 12, whiteSpace: 'normal', wordBreak: 'break-all', overflowWrap: 'anywhere' }}
             >
-              {record.path_template}
+              {record.path_template || t('organize.libraryRoot')}
             </Text>
             <Space size={4} wrap>
+              {record.mode === 'preserve' && <Tag color="blue">{t('organize.preserveMode')}</Tag>}
               <Tag color={opColor} style={{ margin: 0 }}>
                 {t(`libraries.fileOp_${record.file_op}`)}
               </Tag>

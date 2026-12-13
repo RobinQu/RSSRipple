@@ -718,3 +718,39 @@ async def test_no_volume_binding_is_identity(
         assert plan.status == "done", plan.error_message
         assert Path(op.dst).exists()
         assert not torrent_dir.exists()
+
+
+async def test_manual_unlinked_video_preserves_name_end_to_end(db_session, session_factory, shared_volume, rpc_mocks):
+    name = "NASA's Sky [4K].mp4"
+    chain = await _seed_chain(
+        db_session, work=_movie(), resource_kw={"title_raw": "NASA&amp;#39;s Sky"},
+        download_dir=shared_volume.complete_daemon, volume=shared_volume.volume,
+        downloader_dir=shared_volume.daemon,
+    )
+    chain.task.agent_id = None  # A manual download, with no agent/webhook or linked work.
+    chain.resource.movie_id = None
+    await db_session.commit()
+    src = _mkfile(shared_volume.complete_process / name, 321)
+    rpc_mocks.get_files.return_value = {"name": name, "files": [{"name": name, "size": 321}]}
+    lib = await _library(db_session, shared_volume.media / "personal")
+    rule = await _rule(db_session, lib.id, "Space", auto_execute=True, filter={
+        "field": "title_raw", "operator": "contains", "value": "NASA",
+    })
+    rule.mode = "preserve"
+    await db_session.commit()
+
+    await _process_download_notifications()
+    for _ in range(200):
+        async with session_factory() as session:
+            plan = (await session.execute(select(OrganizePlan))).scalar_one()
+            task = await session.get(DownloadTask, chain.task.id)
+            resource = await session.get(FileResource, chain.resource.id)
+            if plan.status == "failed" or (plan.status == "done" and task.status == "cancelled"):
+                break
+        await asyncio.sleep(0.05)
+    assert plan.status == "done", plan.error_message
+    assert plan.mode == "preserve" and plan.category == "Space"
+    assert resource.preserved_at and resource.movie_id is None
+    assert not src.exists()
+    assert (shared_volume.media / "personal" / "Space" / name).read_bytes() == b"x" * 321
+    rpc_mocks.remove.assert_awaited_once_with(42, delete_data=False)

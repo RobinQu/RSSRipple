@@ -1,3 +1,4 @@
+import OrganizeOpTag from './OrganizeOpTag';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -7,6 +8,7 @@ import {
   Descriptions,
   Drawer,
   Input,
+  Segmented,
   Select,
   Space,
   Tag,
@@ -19,7 +21,7 @@ import OrganizeOpPaths from './OrganizeOpPaths';
 import ResourceCorrectionModal from './ResourceCorrectionModal';
 import { confirmCancelPlan } from './cancelPlanConfirm';
 import { formatBytes, formatDate, timeAgo } from '../utils/format';
-import type { Library, OrganizePlanDetail } from '../types';
+import type { Library, OrganizeMode, OrganizePlanDetail } from '../types';
 
 const { Text } = Typography;
 
@@ -53,12 +55,6 @@ function payloadFilesCount(payload: Record<string, unknown>): number | null {
   return Array.isArray(payload.files) ? payload.files.length : null;
 }
 
-function opTypeTag(opType: string, t: (k: string) => string) {
-  if (opType === 'move') return <Tag color="green">{t('organize.opMove')}</Tag>;
-  if (opType === 'movedir') return <Tag color="blue">{t('organize.opMovedir')}</Tag>;
-  return <Tag>{t('organize.opKeep')}</Tag>;
-}
-
 function opStatusBadge(status: string, t: (k: string) => string) {
   if (status === 'kept') return <Tag>{t('organize.opStatusKept')}</Tag>;
   return <StatusBadge status={status} />;
@@ -83,7 +79,9 @@ export default function OrganizePlanDrawer({
   const [acting, setActing] = useState(false);
   const [classifyLibraryId, setClassifyLibraryId] = useState<string | undefined>();
   const [classifyCategory, setClassifyCategory] = useState('');
-  const [classifyFileOp, setClassifyFileOp] = useState<'hardlink' | 'copy'>('hardlink');
+  const [classifyFileOp, setClassifyFileOp] = useState<'move' | 'hardlink' | 'copy'>('move');
+  const [mode, setMode] = useState<OrganizeMode>('standard');
+  const preserve = mode === 'preserve';
   const [associationEditorOpen, setAssociationEditorOpen] = useState(false);
 
   const fetchDetail = useCallback(async () => {
@@ -98,7 +96,7 @@ export default function OrganizePlanDrawer({
     setDetail(null);
     setClassifyLibraryId(undefined);
     setClassifyCategory('');
-    setClassifyFileOp('hardlink');
+    setMode('standard');
     fetchDetail();
   }, [fetchDetail]);
 
@@ -106,8 +104,11 @@ export default function OrganizePlanDrawer({
     if (!detail) return;
     setClassifyLibraryId(detail.library_id ?? undefined);
     const work = detail.payload.work as { genre?: string[] | null } | undefined;
-    setClassifyCategory(detail.category ?? work?.genre?.[0] ?? '');
-    setClassifyFileOp(detail.file_op === 'copy' ? 'copy' : 'hardlink');
+    setMode(detail.mode === 'preserve' ? 'preserve' : 'standard');
+    setClassifyCategory(detail.category ?? (detail.can_preserve ? '' : work?.genre?.[0]) ?? '');
+    setClassifyFileOp(detail.keep_seeding
+      ? (detail.file_op === 'copy' ? 'copy' : 'hardlink')
+      : (detail.file_op ?? 'move'));
   }, [detail]);
 
   // Execution runs in the background (202): re-poll shortly after triggering
@@ -167,11 +168,12 @@ export default function OrganizePlanDrawer({
     const r = await organizeApi.classifyPlan(detail.id, {
       library_id: classifyLibraryId,
       category: classifyCategory.trim() || null,
-      ...(detail.keep_seeding ? { file_op: classifyFileOp } : {}),
+      mode,
+      ...(detail.keep_seeding || preserve ? { file_op: classifyFileOp } : {}),
     });
     setActing(false);
     if (r.success) {
-      message.success(t('organize.classified'));
+      message.success(t(preserve ? 'organize.planReady' : 'organize.classified'));
       fetchDetail();
       onChanged();
     } else {
@@ -180,6 +182,10 @@ export default function OrganizePlanDrawer({
   };
 
   const filesCount = detail ? payloadFilesCount(detail.payload) : null;
+  const planEdited = detail?.mode === 'preserve' && (
+    !preserve || detail.library_id !== classifyLibraryId ||
+    (detail.category ?? '') !== classifyCategory.trim() || detail.file_op !== classifyFileOp
+  );
   const workLinks = detail ? payloadWorkLinks(detail.payload) : [];
 
   return (
@@ -190,7 +196,7 @@ export default function OrganizePlanDrawer({
       title={t('organize.detail')}
       loading={loading && !detail}
       footer={actionable && detail ? (
-        <Space size={8} style={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <Space wrap size={8} style={{ display: 'flex', justifyContent: 'flex-end' }}>
           <Button danger onClick={handleCancel} disabled={acting}>
             {t('organize.cancelAssociation')}
           </Button>
@@ -198,7 +204,7 @@ export default function OrganizePlanDrawer({
             type="primary"
             onClick={handleExecute}
             loading={acting}
-            disabled={detail.library_id === null || detail.pending_reason === 'unbound'}
+            disabled={detail.library_id === null || !!detail.pending_reason || planEdited}
             title={
               detail.library_id === null
                 ? t('organize.executeNeedsClassify')
@@ -216,8 +222,10 @@ export default function OrganizePlanDrawer({
         <Space direction="vertical" size={16} style={{ width: '100%' }}>
           <Descriptions size="small" column={2} bordered>
             <Descriptions.Item label={t('common.status')}>
-              <Space size={8}>
+              <Space size={8} wrap>
                 <StatusBadge status={detail.status} />
+                {detail.pending_reason === 'choose_mode' && <Tag color="orange">{t('organize.chooseMode')}</Tag>}
+                {detail.mode === 'preserve' && <Tag color="blue">{t('organize.preserveMode')}</Tag>}
                 {detail.pending_reason === 'unclassified' && (
                   <Tag color="orange">{t('organize.uncategorizedTag')}</Tag>
                 )}
@@ -240,7 +248,7 @@ export default function OrganizePlanDrawer({
             <Descriptions.Item label={t('organize.library')}>
               {detail.library_name ?? t('format.dash')}
             </Descriptions.Item>
-            <Descriptions.Item label={t('organize.category')}>
+            <Descriptions.Item label={t(detail.mode === 'preserve' ? 'organize.subdir' : 'organize.category')}>
               {detail.category ?? t('format.dash')}
             </Descriptions.Item>
             <Descriptions.Item label={t('organize.createdAt')}>
@@ -269,51 +277,83 @@ export default function OrganizePlanDrawer({
               ) : t('common.unknown')}
             </Descriptions.Item>
             <Descriptions.Item label={t('organize.resource')}>
-              {payloadResourceTitle(detail.payload) ?? t('format.dash')}
+              {detail.resource_title ?? payloadResourceTitle(detail.payload) ?? t('format.dash')}
             </Descriptions.Item>
             <Descriptions.Item label={t('organize.filesCount')}>
               {filesCount ?? t('format.dash')}
             </Descriptions.Item>
           </Descriptions>
 
-          {classifiable && detail.resource_id && (
-            <Button onClick={() => setAssociationEditorOpen(true)}>
-              {t('organize.editFileAssociations')}
-            </Button>
-          )}
-
           {classifiable && (
-            <div>
-              <Text strong>{t('organize.classify')}</Text>
-              <Space size={8} style={{ display: 'flex', marginTop: 8, flexWrap: 'wrap' }}>
-                <Select
-                  style={{ minWidth: 220 }}
-                  placeholder={t('organize.selectLibrary')}
-                  value={classifyLibraryId ?? detail.library_id ?? undefined}
-                  onChange={setClassifyLibraryId}
-                  options={libraries.map((lib) => ({ value: lib.id, label: lib.name }))}
-                />
-                <Input
-                  style={{ width: 180 }}
-                  placeholder={t('organize.categoryOptional')}
-                  value={classifyCategory}
-                  onChange={(e) => setClassifyCategory(e.target.value)}
-                />
-                {detail.keep_seeding && (
-                  <Select
-                    style={{ minWidth: 150 }}
-                    value={classifyFileOp}
-                    onChange={setClassifyFileOp}
+            <div className="organize-plan-options">
+              {detail.can_preserve && (
+                <>
+                  <Text strong>{t('organize.mode')}</Text>
+                  <Segmented
+                    block
+                    value={mode}
+                    disabled={acting}
+                    onChange={(value) => setMode(value as OrganizeMode)}
                     options={[
-                      { value: 'hardlink', label: t('libraries.fileOp_hardlink') },
-                      { value: 'copy', label: t('libraries.fileOp_copy') },
+                      { value: 'standard', label: t('organize.standardMode') },
+                      { value: 'preserve', label: t('organize.preserveMode') },
                     ]}
                   />
-                )}
-                <Button onClick={handleClassify} loading={acting} disabled={!classifyLibraryId}>
-                  {t('organize.classifySubmit')}
+                  <Text type="secondary">{t(preserve ? 'organize.preserveHint' : 'organize.linkHint')}</Text>
+                </>
+              )}
+              {!preserve && detail.resource_id && (
+                <Button style={{ justifySelf: 'start' }} onClick={() => setAssociationEditorOpen(true)}>
+                  {t('organize.editFileAssociations')}
                 </Button>
-              </Space>
+              )}
+              {(!detail.can_preserve || preserve) && (
+                <>
+                  {!preserve && <Text strong>{t('organize.classify')}</Text>}
+                  <div className="organize-plan-fields">
+                    <label>
+                      <Text>{t('organize.library')}</Text>
+                      <Select
+                        aria-label={t('organize.library')}
+                        placeholder={t('organize.selectLibrary')}
+                        value={classifyLibraryId}
+                        onChange={setClassifyLibraryId}
+                        options={libraries.map((lib) => ({ value: lib.id, label: lib.name }))}
+                      />
+                    </label>
+                    <label>
+                      <Text>{t(preserve ? 'organize.subdir' : 'organize.categoryOptional')}</Text>
+                      <Input
+                        placeholder={t(preserve ? 'organize.subdirHint' : 'organize.categoryOptional')}
+                        maxLength={255}
+                        value={classifyCategory}
+                        onChange={(e) => setClassifyCategory(e.target.value)}
+                      />
+                    </label>
+                    {(detail.keep_seeding || preserve) && (
+                      <label>
+                        <Text>{t('libraries.fileOp')}</Text>
+                        <Select
+                          aria-label={t('libraries.fileOp')}
+                          value={classifyFileOp}
+                          onChange={setClassifyFileOp}
+                          options={(detail.keep_seeding ? ['hardlink', 'copy'] : ['move', 'hardlink', 'copy'])
+                            .map((op) => ({ value: op, label: t(`libraries.fileOp_${op}`) }))}
+                        />
+                      </label>
+                    )}
+                  </div>
+                  <Button
+                    style={{ justifySelf: 'start' }}
+                    type={preserve && !detail.library_id ? 'primary' : 'default'}
+                    onClick={handleClassify}
+                    loading={acting}
+                    disabled={!classifyLibraryId}
+                  >
+                    {t(preserve ? 'organize.generatePlan' : 'organize.classifySubmit')}
+                  </Button>
+                </>
+              )}
             </div>
           )}
 
@@ -331,7 +371,7 @@ export default function OrganizePlanDrawer({
                 >
                   <Space size={8} wrap style={{ marginBottom: 4 }}>
                     <Text type="secondary" style={{ fontSize: 12 }}>#{op.seq}</Text>
-                    {opTypeTag(op.op_type, t)}
+                    <OrganizeOpTag type={op.op_type} fileOp={detail.file_op} />
                     <Text type="secondary" style={{ fontSize: 12 }}>{formatBytes(op.size)}</Text>
                     {opStatusBadge(op.status, t)}
                   </Space>
@@ -339,7 +379,7 @@ export default function OrganizePlanDrawer({
                     src={op.src}
                     dst={op.dst}
                     srcRelocated={
-                      detail.status === 'done' &&
+                      detail.status === 'done' && detail.file_op === 'move' &&
                       (op.op_type === 'move' || op.op_type === 'movedir')
                     }
                   />

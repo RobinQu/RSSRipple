@@ -77,7 +77,8 @@ class OrganizeRuleCreate(BaseModel):
     # value）在路由层走 validate_filter_config。
     filter: dict[str, Any] | None = None
     library_id: str
-    path_template: str = Field(min_length=1, max_length=1024)
+    mode: Literal["standard", "preserve"] = "standard"
+    path_template: str = Field(default="", max_length=1024)
     # R3 起支持 hardlink/copy（保种语义：源文件保留，执行后不删任务）；
     # 其他值 schema 层即 422。
     file_op: Literal["move", "hardlink", "copy"] = "move"
@@ -90,7 +91,8 @@ class OrganizeRuleUpdate(BaseModel):
     enabled: bool | None = None
     filter: dict[str, Any] | None = None
     library_id: str | None = None
-    path_template: str | None = Field(default=None, min_length=1, max_length=1024)
+    mode: Literal["standard", "preserve"] | None = None
+    path_template: str | None = Field(default=None, max_length=1024)
     file_op: Literal["move", "hardlink", "copy"] | None = None
     auto_execute: bool | None = None
 
@@ -102,6 +104,7 @@ class OrganizeRuleOut(ORMModel):
     enabled: bool
     filter: dict[str, Any] | None
     library_id: str
+    mode: Literal["standard", "preserve"] = "standard"
     path_template: str
     file_op: str
     auto_execute: bool
@@ -117,7 +120,8 @@ class OrganizeRuleDraft(BaseModel):
     enabled: bool = True
     filter: dict[str, Any] | None = None
     library_id: str
-    path_template: str = Field(min_length=1, max_length=1024)
+    mode: Literal["standard", "preserve"] = "standard"
+    path_template: str = Field(default="", max_length=1024)
     file_op: Literal["move", "hardlink", "copy"] = "move"
 
 
@@ -176,6 +180,8 @@ class OrganizePlanOpOut(ORMModel):
 
 
 class OrganizePlanListItem(BaseModel):
+    resource_title: str | None = None
+    mode: Literal["standard", "preserve", "undecided"] = "standard"
     """List row: no payload, carries display joins and an ops summary."""
 
     id: str
@@ -203,7 +209,7 @@ class OrganizePlanListItem(BaseModel):
     keep_seeding: bool = False
     # pending 派生原因（R2）：library 未定 / 模板 {category} 未定 →
     # "unclassified"；目标库未绑定卷 → "unbound"；非 pending 或可执行 → None。
-    pending_reason: Literal["unclassified", "unbound"] | None = None
+    pending_reason: Literal["unclassified", "unbound", "choose_mode"] | None = None
 
 
 class OrganizeAuditOut(ORMModel):
@@ -215,6 +221,7 @@ class OrganizeAuditOut(ORMModel):
 
 
 class OrganizePlanDetail(OrganizePlanListItem):
+    can_preserve: bool = False
     resource_id: str | None = None
     payload: dict[str, Any]
     ops: list[OrganizePlanOpOut] = []
@@ -226,8 +233,9 @@ class OrganizeExecuteBatchRequest(BaseModel):
 
 
 class OrganizeClassifyRequest(BaseModel):
+    mode: Literal["standard", "preserve"] | None = None
     library_id: str
-    category: str | None = None
+    category: str | None = Field(default=None, max_length=255)
     # Keep-seeding plans accept hardlink/copy only; omitted defaults to
     # hardlink for them (or the matched rule's operation for normal plans).
     file_op: Literal["move", "hardlink", "copy"] | None = None

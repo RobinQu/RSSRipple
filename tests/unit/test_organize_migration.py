@@ -10,7 +10,7 @@ from app.models.organize_configuration import CONFIGURATION_ID, OrganizeConfigur
 from app.models.organize_plan import OrganizePlan
 
 NEW_COLUMNS = {
-    "file_op", "needs_category", "manual_destination", "revision", "config_revision", "owner_token",
+    "mode", "file_op", "needs_category", "manual_destination", "revision", "config_revision", "owner_token",
 }
 
 
@@ -19,6 +19,8 @@ async def check_upgrade(engine):
     for table in Base.metadata.sorted_tables:
         if table.name != "organize_configuration":
             table.to_metadata(legacy)
+    for table, column in [("organize_rules", "mode"), ("file_resources", "preserved_at")]:
+        legacy.tables[table]._columns.remove(legacy.tables[table].c[column])
     old_plan = legacy.tables["organize_plans"]
     for name in NEW_COLUMNS:
         old_plan._columns.remove(old_plan.c[name])
@@ -60,7 +62,9 @@ async def check_upgrade(engine):
             row = (await conn.execute(select(OrganizePlan.__table__).where(
                 OrganizePlan.id == ids["plan"],
             ))).mappings().one()
-            assert row["status"] == "running"
+            assert row["status"] == "running" and row["mode"] == "standard"
+            assert await conn.scalar(text("SELECT preserved_at FROM file_resources")) is None
+            await conn.execute(text("SELECT mode FROM organize_rules"))
             assert row["payload"] == {"migration_sentinel": True}
             assert row["file_op"] is None and row["config_revision"] is None
             assert row["owner_token"] is None and row["revision"] == 0

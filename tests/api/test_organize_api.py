@@ -1373,3 +1373,53 @@ async def test_replan_rollback_preserves_library_response(client, library, monke
     response = await client.put(f"/api/v1/libraries/{library.id}", json={"recycle_subpath": "recycle-bin"})
     assert response.status_code == 200, response.text
     assert response.json()["data"]["recycle_subpath"] == "recycle-bin"
+
+
+async def test_preserve_rule_validation_and_manual_plan(client, db_session, movie_seed, tmp_path, monkeypatch):
+    from app.services import organize_service
+
+    monkeypatch.setattr(organize_service, "schedule_replan", MagicMock())
+    lib = await _make_library(db_session, str(tmp_path / "library"))
+    base = "/api/v1/organize-rules"
+    body = {"name": "personal", "library_id": lib.id, "mode": "preserve"}
+    for path in ["../out", "C:/escape", "/tmp", "sub/{title}", "a//b"]:
+        assert (await client.post(base, json={**body, "path_template": path})).status_code == 422
+    assert (await client.post(base, json={**body, "auto_execute": True})).status_code == 422
+    assert (await client.post(base, json={**body, "mode": "standard"})).status_code == 422
+    rule = (await client.post(base, json=body)).json()["data"]
+    assert rule["mode"] == "preserve" and not rule["path_template"]
+    rule_url = f"{base}/{rule['id']}"
+    assert (await client.put(rule_url, json={"path_template": "../bad"})).status_code == 422
+    condition = {"field": "title_raw", "operator": "contains", "value": "NASA"}
+    resp = await client.put(rule_url, json={"auto_execute": True, "filter": condition})
+    assert resp.status_code == 200
+    assert (await client.put(rule_url, json={"filter": None})).status_code == 422
+
+    n, resource = movie_seed["notification"], movie_seed["resource"]
+    resource.movie_id = None
+    video = tmp_path / "Sky.mp4"
+    video.write_bytes(b"video")
+    n.payload = {
+        "notification_id": n.id, "resource": {"title_raw": "NASA Sky", "id": resource.id},
+        "task": {"download_task_id": n.download_task_id, "download_dir": str(tmp_path)},
+        "files": [{"name": video.name, "size": 5}],
+        "file_associations": {"status": "partial", "items": []},
+    }
+    plan = await _make_plan(db_session, n, mode="undecided")
+    await db_session.commit()
+    preview = (await client.post(f"{base}/preview", json={
+        "notification_id": n.id, "rule": {**body, "filter": condition, "path_template": "Space"},
+    })).json()["data"]
+    assert preview["ops"][0]["dst"] == str(tmp_path / "library" / "Space" / video.name)
+    path = f"/api/v1/organize/plans/{plan.id}"
+    detail = (await client.get(path)).json()["data"]
+    assert detail["can_preserve"] and detail["pending_reason"] == "choose_mode"
+    assert detail["resource_title"] == "NASA Sky"
+    assert (await client.post(f"{path}/execute")).status_code == 409
+    choice = {"library_id": lib.id, "mode": "preserve", "file_op": "copy"}
+    assert (await client.post(f"{path}/classify", json={**choice, "category": "../bad"})).status_code == 422
+    reply = await client.post(f"{path}/classify", json=choice)
+    assert reply.status_code == 200
+    assert reply.json()["data"]["mode"] == "preserve"
+    assert reply.json()["data"]["file_op"] == "copy"
+    assert video.exists() and not (tmp_path / "library" / video.name).exists()

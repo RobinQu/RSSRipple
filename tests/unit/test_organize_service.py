@@ -2241,7 +2241,7 @@ async def test_plan_for_notifications_sweeps_stale_staging_files(
     assert normal.exists()
 
 
-@pytest.mark.parametrize("mode", ["ready", "duplicate", "disk_missing", "changed_size", "crash"])
+@pytest.mark.parametrize("mode", ["ready", "duplicate", "disk_missing", "changed_size", "crash", "undecided"])
 async def test_recover_frozen_partial_plan(db_session, tmp_path, monkeypatch, mode):
     from app.models.resource_file_assignment import ResourceFileAssignment
     from app.models.series import TVSeries
@@ -2265,8 +2265,15 @@ async def test_recover_frozen_partial_plan(db_session, tmp_path, monkeypatch, mo
             **n.payload, "notification_id": n.id, "resource": {**n.payload["resource"], "id": resource.id},
             "file_associations": {"version": 1, "items": [], "status": "partial"},
         }
+        if mode == "undecided":
+            n.payload = {**n.payload, "work": {"type": None}}
         await db.commit()
-        assert (await plan_for_notifications(db, [n]))["failed"] == 1
+        stats = await plan_for_notifications(db, [n])
+        if mode == "undecided":
+            assert stats["uncategorized"] == 1
+            assert (await _plans(db))[0].mode == "undecided"
+        else:
+            assert stats["failed"] == 1
         resource.series_id = series.id
         resource.season, resource.episode = 1, 4
         video = ResourceFileAssignment(
@@ -2301,7 +2308,152 @@ async def test_recover_frozen_partial_plan(db_session, tmp_path, monkeypatch, mo
             assert "大小不符" in plans[0].error_message
     else:
         assert all(p.status == "pending" and p.error_message is None for p in plans)
-    if mode in ("ready", "crash"):
+    if mode in ("ready", "crash", "undecided"):
+        assert plans[0].mode == "standard"
         auto.assert_called_once_with(plans[0].id)
     else:
         auto.assert_not_called()
+
+
+async def _seed_unlinked(db, root, *, name="NASA's Sky [4K].mp4", files=None, seed=False):
+    if files is None:
+        files = [{"name": name, "size": 24}]
+        _mkfile(root / name, 24)
+    n = await _seed(db, _movie_payload(str(root), torrent_name=name, files=files))
+    task = await db.get(DownloadTask, n.download_task_id)
+    task.keep_seeding = seed
+    n.payload = {
+        **n.payload, "work": {"type": None}, "works": {},
+        "task": {**n.payload["task"], "keep_seeding": seed},
+        "resource": {"id": task.file_resource_id, "title_raw": "NASA&amp;#39;s Sky"},
+        "file_associations": {"status": "partial", "items": [
+            {"file_path": f["name"], "file_size": f["size"], "file_role": "episode"}
+            for f in files
+        ]},
+    }
+    await db.commit()
+    return n, await db.get(FileResource, task.file_resource_id)
+
+
+@pytest.mark.parametrize("operation,seed", [("move", False), ("hardlink", True), ("copy", True)])
+async def test_preserve_choice_replan_execute(db_session, tmp_path, monkeypatch, operation, seed):
+    from app.api.v1.dashboard import _page_pending_confirmations
+    from app.services.fetch_service import _is_retry_eligible
+    from app.utils.time import utcnow
+
+    db = db_session
+    lib = await _make_library(db, tmp_path / "library")
+    await _make_rule(db, lib.id, MOVIE_TEMPLATE, auto_execute=True)
+    schedule, delete, resume = Mock(), AsyncMock(return_value=True), AsyncMock(return_value=True)
+    monkeypatch.setattr(organize_service, "schedule_auto_execute", schedule)
+    monkeypatch.setattr(organize_service, "delete_task_after_organize", delete)
+    monkeypatch.setattr(organize_service, "resume_task_after_organize", resume)
+    root = tmp_path / "downloads"
+    n, resource = await _seed_unlinked(db, root, seed=seed)
+    name = n.payload["files"][0]["name"]
+    src, dst = root / name, tmp_path / "library" / "天空" / "Space" / name
+    assert (await plan_for_notifications(db, [n]))["uncategorized"] == 1
+    plan, = await _plans(db)
+    assert (plan.mode, plan.status, plan.library_id) == ("undecided", "pending", None)
+    assert not plan.ops
+    assert (await _page_pending_confirmations(db, 1, 10))[1] == 1
+    with pytest.raises(OrganizeError, match="原样入库"):
+        await classify_plan(db, plan.id, lib.id)
+    if seed:
+        with pytest.raises(OrganizeError, match="保种"):
+            await classify_plan(db, plan.id, lib.id, mode="preserve", file_op="move")
+    await classify_plan(db, plan.id, lib.id, "天空/Space", operation, mode="preserve")
+    assert plan.manual_destination and not plan.rule_id
+    assert not dst.exists() and src.exists()
+    assert (await replan_open_plans(db, reason="check manual choice"))["rebuilt"] == 1
+    assert (plan.mode, plan.file_op, plan.category) == ("preserve", operation, "天空/Space")
+    schedule.assert_not_called()
+    assert resource.preserved_at is None
+    assert (await execute_plan(db, plan.id)).status == "done"
+    assert (await execute_plan(db, plan.id)).status == "done"
+    assert dst.stat().st_size == 24
+    assert src.exists() is seed
+    if seed:
+        assert dst.samefile(src) == (operation == "hardlink")
+        resume.assert_awaited_once()
+        delete.assert_not_awaited()
+    else:
+        delete.assert_awaited_once()
+    await db.refresh(resource)
+    assert resource.preserved_at and not resource.movie_id and not resource.series_id
+    assert not _is_retry_eligible(resource, utcnow())
+    assert (await _page_pending_confirmations(db, 1, 10))[1] == 0
+    assert n.payload["file_associations"]["status"] == "partial"
+
+
+async def test_preserve_rules_exact_manifest_and_keep_seeding(db_session, tmp_path, monkeypatch):
+    db = db_session
+    root = tmp_path / "dl"
+    dst = tmp_path / "library"
+    lib = await _make_library(db, dst)
+    rule = await _make_rule(db, lib.id, "Sky", auto_execute=True, filter={
+        "combinator": "and", "conditions": [
+            {"field": "title_raw", "operator": "contains", "value": "nasa"},
+            {"field": "content_type", "operator": "is_empty"},
+        ],
+    })
+    rule.mode = "preserve"
+    files = [
+        {"name": "Sky/1/movie.mkv", "size": 31},
+        {"name": "2/movie.mkv", "size": 32},
+        {"name": "Sky/1/movie.srt", "size": 12},
+        {"name": "Sky/script.sh", "size": 5},
+    ]
+    for rel, size in [("1/movie.mkv", 31), ("2/movie.mkv", 32), ("1/movie.srt", 12),
+                      ("script.sh", 5), ("unlisted.mp4", 100)]:
+        _mkfile(root / "Sky" / rel, size)
+    n, _ = await _seed_unlinked(db, root, name="Sky", files=files, seed=True)
+    auto = Mock()
+    monkeypatch.setattr(organize_service, "schedule_auto_execute", auto)
+    assert (await plan_for_notifications(db, [n]))["planned"] == 1
+    plan, = await _plans(db)
+    assert plan.file_op == "hardlink" and plan.mode == "preserve" and plan.rule_id == rule.id
+    assert sorted(str(Path(op.dst).relative_to(dst)) for op in plan.ops if op.dst) == [
+        "Sky/Sky/1/movie.mkv", "Sky/Sky/1/movie.srt", "Sky/Sky/2/movie.mkv",
+    ]
+    assert [Path(op.src).name for op in plan.ops if op.op_type == "keep"] == ["script.sh"]
+    auto.assert_called_once_with(plan.id)
+    rule.filter = {"field": "title_raw", "operator": "contains", "value": "other"}
+    await db.commit()
+    await replan_open_plans(db, reason="rule no longer matches")
+    assert not plan.rule_id and not plan.library_id and plan.mode == "undecided"
+    auto.assert_called_once()
+
+
+async def test_preserve_conflict_and_late_link_block_execution(db_session, tmp_path, monkeypatch):
+    from app.models.movie import Movie
+
+    db = db_session
+    dest = tmp_path / "library"
+    lib = await _make_library(db, dest)
+    await _make_rule(db, lib.id, MOVIE_TEMPLATE)
+    n, resource = await _seed_unlinked(db, tmp_path / "dl")
+    await plan_for_notifications(db, [n])
+    plan, = await _plans(db)
+    name = n.payload["files"][0]["name"]
+    target = dest / name
+    _mkfile(target, 24)
+    with pytest.raises(OrganizeError, match="目标已存在"):
+        await classify_plan(db, plan.id, lib.id, mode="preserve")
+    target.unlink()
+    await classify_plan(db, plan.id, lib.id, mode="preserve")
+    target.write_bytes(b"foreign")
+    cleanup = AsyncMock()
+    monkeypatch.setattr(organize_service, "delete_task_after_organize", cleanup)
+    assert (await execute_plan(db, plan.id)).status == "failed"
+    assert target.read_bytes() == b"foreign" and (tmp_path / "dl" / name).exists()
+    assert resource.preserved_at is None
+    target.unlink()
+    movie = Movie(id=_uuid(), title_cn="天空")
+    db.add(movie)
+    resource.movie_id = movie.id
+    await db.commit()
+    with pytest.raises(OrganizeError, match="已变化"):
+        await execute_plan(db, plan.id)
+    cleanup.assert_not_awaited()
+    assert not target.exists()
