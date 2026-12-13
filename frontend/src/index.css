@@ -670,6 +670,25 @@ a:hover {
   gap: 4px;
 }
 
+.pending-resource-inspect .ant-btn {
+  gap: 5px;
+  height: 28px;
+  padding-inline: 7px;
+  font-size: 13px;
+}
+
+.pending-resource-inspect .ant-btn:not(.ant-btn-dangerous) {
+  color: var(--rr-primary);
+}
+
+.pending-resource-inspect .ant-btn:hover {
+  background-color: var(--rr-primary-soft);
+}
+
+.pending-resource-inspect .ant-btn-dangerous:hover {
+  background-color: var(--rr-error-soft);
+}
+
 .pending-resource-quick-form {
   display: flex;
   align-items: flex-end;
@@ -730,12 +749,17 @@ a:hover {
 @media (max-width: 480px) {
   .pending-resource-inspect {
     display: grid;
-    grid-template-columns: minmax(max-content, 1fr) 1fr;
+    grid-template-columns: repeat(3, auto);
     align-self: stretch;
   }
 
+  .pending-resource-inspect:has(> button:nth-child(4)) {
+    grid-template-columns: minmax(max-content, 1fr) 1fr;
+  }
+
   .pending-resource-inspect .ant-btn {
-    height: 32px;
+    height: 36px;
+    padding-inline: 4px;
   }
 }
 

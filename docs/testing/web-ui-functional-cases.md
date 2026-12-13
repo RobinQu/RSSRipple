@@ -12,10 +12,10 @@
 
 ### Direct download from a metadata confirmation
 
-1. Open the metadata confirmations tab. Confirm that unlinked, ambiguous, incomplete and batch resources each offer 直接下载.
-2. Open a row and verify the release title in the existing task dialog. Cancel and verify no task was submitted.
-3. Select a mock downloader. Check its keep-seeding default, override it and create the task. Verify the original resource ID, downloader ID and chosen setting in the single `POST /tasks`. The row stays editable and shows its task status.
-4. Simulate a created task with `status=error`. Verify the downloader failure warning and the error tag.
+1. Open the metadata confirmations tab. Confirm that unlinked, ambiguous, incomplete and batch resources without a download task each offer 直接下载. Check that all actions have an icon and a borderless label.
+2. Open a row and verify the release title in the existing task dialog. Cancel and verify no task was submitted. Check that the download action remains available after cancellation or a rejected creation request (HTTP 422).
+3. Select a mock downloader. Check its keep-seeding default, override it and create the task. Verify the original resource ID, downloader ID and chosen setting in the single `POST /tasks`. The download button disappears immediately, even if the overview refresh fails. The row stays editable and shows its task status.
+4. Simulate a created task with `status=error`. Verify the downloader failure warning and the error tag. Reload and check that resources with tasks, including failed, cancelled and completed tasks, show only Files, Full edit and Ignore.
 5. Open a pending or failed organize plan for the same resource and click 编辑作品与文件关联. Unlinked resources start on work selection. Already linked resources start on file mapping. Verify both entry points and mobile layout with `frontend/tests/dashboard-direct-download.cjs` against local Vite and mocked API responses.
 
 ## Channel Create, Preview, Fetch, And Resources

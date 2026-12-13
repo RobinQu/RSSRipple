@@ -3,7 +3,7 @@ import { Modal, Select, App, Tag, Empty, Typography, Switch } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { tasksApi } from '../api/tasks';
 import { downloadersApi } from '../api/downloaders';
-import type { DownloaderInstance } from '../types';
+import type { DownloaderInstance, DownloadTask } from '../types';
 
 const { Text } = Typography;
 
@@ -11,7 +11,7 @@ interface Props {
   resourceId: string | null;
   open: boolean;
   onClose: () => void;
-  onCreated?: () => void;
+  onCreated?: (task: DownloadTask) => void;
   children?: ReactNode;
 }
 
@@ -72,7 +72,7 @@ export default function CreateTaskModal({ resourceId, open, onClose, onCreated, 
         } else {
           message.success(t('tasks.createSuccess'));
         }
-        onCreated?.();
+        onCreated?.(res.data);
         onClose();
       } else {
         message.error(res.error?.message || t('tasks.createFailed'));

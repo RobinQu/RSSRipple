@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import useDocumentTitle from '../hooks/useDocumentTitle';
 import useUrlTab from '../hooks/useUrlTab';
-import { Bot, AlertTriangle, CheckCircle, Download, Rss, Check, Play, XCircle, Eye, ListTree, PencilLine } from 'lucide-react';
+import { Bot, AlertTriangle, CheckCircle, Download, Rss, Check, Play, XCircle, Eye, EyeOff, ListTree, PencilLine } from 'lucide-react';
 import {
   Typography,
   Row,
@@ -46,6 +46,7 @@ import type {
   DashboardDownloadsData,
   DashboardOverviewData,
   DashboardPendingItem,
+  DownloadTask,
   FileResource,
   Library,
   OrganizePlanListItem,
@@ -183,6 +184,20 @@ export default function Dashboard() {
 
   const dashboard = overview ? { ...overview, ...downloads } : null;
   const topAgents = overview?.top_agents ?? [];
+
+  const handleTaskCreated = (task: DownloadTask) => {
+    // The task already exists, even if the downloader rejected it. Don't
+    // leave a second submission available while the overview refreshes.
+    setOverview((prev) => prev && ({
+      ...prev,
+      pending_confirmations: prev.pending_confirmations.map((item) =>
+        item.resource.id === task.file_resource_id
+          ? { ...item, resource: { ...item.resource, has_download_task: true, download_status: task.status } }
+          : item,
+      ),
+    }));
+    void Promise.allSettled([fetchOverview(), fetchDownloads()]);
+  };
 
   const handleConfirm = async (decisionId: string, resourceId: string) => {
     const r = await decisionsApi.confirm(decisionId, resourceId);
@@ -855,15 +870,16 @@ export default function Dashboard() {
                               </Space>
                             </div>
                             <div className="pending-resource-inspect">
-                              <Button
-                                size="small"
-                                color="primary"
-                                variant="outlined"
-                                icon={<Download size={14} />}
-                                onClick={() => setDownloadResource(r)}
-                              >
-                                {t('dashboard.directDownload')}
-                              </Button>
+                              {!r.has_download_task && !r.download_status && (
+                                <Button
+                                  type="link"
+                                  size="small"
+                                  icon={<Download size={14} />}
+                                  onClick={() => setDownloadResource(r)}
+                                >
+                                  {t('dashboard.directDownload')}
+                                </Button>
+                              )}
                               <Button
                                 type="link"
                                 size="small"
@@ -884,6 +900,7 @@ export default function Dashboard() {
                                 type="link"
                                 danger
                                 size="small"
+                                icon={<EyeOff size={14} />}
                                 onClick={() => handleIgnoreTodos('confirmation', [r.id])}
                               >
                                 {t('dashboard.ignore')}
@@ -1396,9 +1413,7 @@ export default function Dashboard() {
             resourceId={downloadResource.id}
             open
             onClose={() => setDownloadResource(null)}
-            onCreated={() => {
-              void Promise.allSettled([fetchOverview(), fetchDownloads()]);
-            }}
+            onCreated={handleTaskCreated}
           >
             <Text strong style={{ overflowWrap: 'anywhere' }}>
               {downloadResource.title_raw || resourceDisplayTitle(downloadResource)}
